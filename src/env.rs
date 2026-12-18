@@ -191,11 +191,24 @@ impl Environment {
         Self::read(root.as_ref(), true)
     }
 
+    /// Parses the text of an environment file (the same format as a `.env` file) without
+    /// touching the file system: boundaries are flat, the source is omnidirectional, and a
+    /// range-dependent SSP (`Q` / `H`), bathymetry, altimetry, reflection coefficients or a
+    /// source beam pattern have to be attached afterwards with the `set_*` methods.
+    /// `three_d` selects the BELLHOP3D flavour of the format.
+    pub fn from_env_text(text: &str, three_d: bool) -> Result<Environment> {
+        Self::parse(LdReader::from_text("<environment text>", text), None, three_d)
+    }
+
     fn read(root: &Path, three_d: bool) -> Result<Environment> {
         let root = if root.extension().map(|e| e == "env").unwrap_or(false) { root.with_extension("") } else { root.to_path_buf() };
         let env_path = root_with_ext(&root, ".env");
-        let mut rd = LdReader::from_file(&env_path)
+        let rd = LdReader::from_file(&env_path)
             .map_err(|_| BhError::fatal("BELLHOP - READIN", format!("Unable to open the environmental file {}", env_path.display())))?;
+        Self::parse(rd, Some(&root), three_d)
+    }
+
+    fn parse(mut rd: LdReader, root: Option<&Path>, three_d: bool) -> Result<Environment> {
 
         let mut title_in = String::new();
         rd.record().string(&mut title_in)?;
@@ -306,10 +319,12 @@ impl Environment {
             Ssp::from_profile(ssp_type, atten_unit, z, c, rho)?
         };
 
-        match ssp_type {
-            b'Q' => read_ssp_quad(&root_with_ext(&root, ".ssp"), &mut ssp)?,
-            b'H' => read_ssp_hex(&root_with_ext(&root, ".ssp"), &mut ssp)?,
-            _ => {}
+        if let Some(root) = root {
+            match ssp_type {
+                b'Q' => read_ssp_quad(&root_with_ext(root, ".ssp"), &mut ssp)?,
+                b'H' => read_ssp_hex(&root_with_ext(root, ".ssp"), &mut ssp)?,
+                _ => {}
+            }
         }
 
         top.depth = ssp.z[0]; // depth of top boundary is taken from first SSP point
@@ -556,24 +571,35 @@ impl Environment {
 
         // *** auxiliary files ***
         let (top_bdry, bot_bdry, d3) = if three_d {
-            let d3 = crate::three_d::Env3D::read(&root, &top, &bot)?;
+            let d3 = match root {
+                Some(root) => crate::three_d::Env3D::read(root, &top, &bot)?,
+                None => crate::three_d::Env3D::flat(top.depth, bot.depth),
+            };
             (Boundary::flat(top.depth, true), Boundary::flat(bot.depth, false), Some(Box::new(d3)))
         } else {
-            let tb = match top.opt[4] {
-                b'~' | b'*' => Boundary::from_file(&root_with_ext(&root, ".ati"), true, top.depth)?,
+            let tb = match (top.opt[4], root) {
+                (b'~' | b'*', Some(root)) => Boundary::from_file(&root_with_ext(root, ".ati"), true, top.depth)?,
                 _ => Boundary::flat(top.depth, true),
             };
-            let bb = match bot.opt[1] {
-                b'~' | b'*' => Boundary::from_file(&root_with_ext(&root, ".bty"), false, bot.depth)?,
+            let bb = match (bot.opt[1], root) {
+                (b'~' | b'*', Some(root)) => Boundary::from_file(&root_with_ext(root, ".bty"), false, bot.depth)?,
                 _ => Boundary::flat(bot.depth, false),
             };
             (tb, bb, None)
         };
 
-        let r_bot = if bot.opt[0] == b'F' { read_refl_coef(&root_with_ext(&root, ".brc"), false)? } else { Vec::new() };
-        let r_top = if top.opt[1] == b'F' { read_refl_coef(&root_with_ext(&root, ".trc"), true)? } else { Vec::new() };
-
-        let src_bm_pat = if run_type[2] == b'*' { read_beam_pattern(&root_with_ext(&root, ".sbp"))? } else { omni_pattern() };
+        let (mut r_bot, mut r_top, mut src_bm_pat) = (Vec::new(), Vec::new(), omni_pattern());
+        if let Some(root) = root {
+            if bot.opt[0] == b'F' {
+                r_bot = read_refl_coef(&root_with_ext(root, ".brc"), false)?;
+            }
+            if top.opt[1] == b'F' {
+                r_top = read_refl_coef(&root_with_ext(root, ".trc"), true)?;
+            }
+            if run_type[2] == b'*' {
+                src_bm_pat = read_beam_pattern(&root_with_ext(root, ".sbp"))?;
+            }
+        }
 
         Ok(Environment {
             title,

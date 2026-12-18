@@ -21,6 +21,7 @@
 pub mod arrivals;
 pub mod atten;
 pub mod boundary;
+pub mod builder;
 pub mod env;
 pub mod error;
 pub mod gpu;
@@ -38,6 +39,7 @@ pub mod ssp;
 pub mod three_d;
 
 pub use arrivals::Arrival;
+pub use builder::{linspace, Bc, BeamKind, EnvBuilder, RunKind, SspKind};
 pub use env::{Angles, Beam, BeamBox, Environment, HalfSpace, Positions};
 pub use error::{BhError, Result};
 pub use output::write_output;

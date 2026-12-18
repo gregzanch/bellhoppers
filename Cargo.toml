@@ -38,3 +38,7 @@ debug = false
 
 [profile.bench]
 inherits = "release"
+
+# the reference tests run real cases: keep `cargo test` quick
+[profile.test]
+opt-level = 3
