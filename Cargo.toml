@@ -1,0 +1,40 @@
+[package]
+name = "bellhoppers"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "A pure-Rust rewrite of the BELLHOP / BELLHOP3D underwater acoustic beam tracing models, multithreaded with optional GPU acceleration"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/gregzanch/bellhoppers"
+readme = "README.md"
+keywords = ["acoustics", "bellhop", "ray-tracing", "underwater", "gpu"]
+categories = ["science", "simulation"]
+exclude = ["at/", "bellhopcuda/", "tests/reference/"]
+
+[features]
+default = ["parallel"]
+# Multithreaded beam tracing with rayon.
+parallel = ["dep:rayon"]
+# GPU-accelerated field (TL) calculation through wgpu (Vulkan / Metal / DX12 / WebGPU).
+gpu = ["dep:wgpu", "dep:bytemuck", "dep:pollster"]
+
+[dependencies]
+num-complex = "0.4"
+rayon = { version = "1.10", optional = true }
+wgpu = { version = "24", optional = true }
+bytemuck = { version = "1", features = ["derive"], optional = true }
+pollster = { version = "0.4", optional = true }
+
+[[bin]]
+name = "bellhoppers"
+path = "src/bin/bellhoppers.rs"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+debug = false
+
+[profile.bench]
+inherits = "release"

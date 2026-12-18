@@ -1,0 +1,7 @@
+/target
+Cargo.lock.bak
+*.shd
+*.prt
+*.arr
+*.ray
+!tests/reference/**
