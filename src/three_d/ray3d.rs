@@ -9,7 +9,7 @@ use crate::error::{BhError, Result};
 use crate::math::{cdiv, cross3, csqrt, dot2, dot3, norm2, rdiv, C64, CI, DEG_RAD, PI, RAD_DEG};
 use crate::ray::{HsRt, Model2D, Ray2DPt, MAX_N};
 use crate::refcoef::{interpolate_refl_coef, ReflCoef};
-use crate::ssp::{Ssp, SspSeg};
+use crate::ssp::{Ssp, SspSeg, SspVal2, SspVal3};
 
 /// One point of a 3D ray (`ray3DPt`).
 #[derive(Debug, Clone, Copy, Default)]
@@ -150,6 +150,10 @@ pub struct State3 {
     pub bot_hs: HsRt,
     /// Number of sequential small steps (`iSmallStepCtr`).
     pub small: i32,
+    /// The SSP at the end point of the last step, which is where the next step starts
+    /// (the segment search is in the same state, so the evaluation would repeat exactly).
+    last3: ([f64; 3], SspVal3),
+    last2: ([f64; 2], SspVal2),
 }
 
 impl State3 {
@@ -161,6 +165,8 @@ impl State3 {
             top_hs: m.m2.top_hs,
             bot_hs: m.m2.bot_hs,
             small: 0,
+            last3: ([f64::NAN; 3], SspVal3::default()),
+            last2: ([f64::NAN; 2], SspVal2::default()),
         }
     }
 
@@ -351,10 +357,12 @@ pub fn step3d(m: &Model3D, st: &mut State3, xs: [f64; 3], ray0: &Ray3DPt) -> Ray
     let ssp = m.ssp;
 
     // *** Phase 1 (an Euler step)
-    let s0 = ssp.eval3(ray0.x, &mut st.seg);
+    let s0 = if ray0.x == st.last3.0 { st.last3.1 } else { ssp.eval3(ray0.x, &mut st.seg) };
     let (c0, gradc0) = (s0.c, s0.gradc);
     let csq0 = c0 * c0;
     let urayt0 = [c0 * ray0.t[0], c0 * ray0.t[1], c0 * ray0.t[2]]; // unit tangent to ray
+    // no horizontal gradient at the start of the step: those terms vanish exactly
+    let flat0 = gradc0[0] == 0.0 && gradc0[1] == 0.0;
 
     let iseg0 = (st.seg.x, st.seg.y, st.seg.z); // make note of current layer
 
@@ -365,10 +373,15 @@ pub fn step3d(m: &Model3D, st: &mut State3, xs: [f64; 3], ray0: &Ray3DPt) -> Ray
     let halfh = 0.5 * h; // first step of the modified polygon method is a half step
 
     let ray1_x = [ray0.x[0] + halfh * urayt0[0], ray0.x[1] + halfh * urayt0[1], ray0.x[2] + halfh * urayt0[2]];
-    let ray1_t = [ray0.t[0] - halfh * gradc0[0] / csq0, ray0.t[1] - halfh * gradc0[1] / csq0, ray0.t[2] - halfh * gradc0[2] / csq0];
+    let ray1_t = if flat0 {
+        [ray0.t[0], ray0.t[1], ray0.t[2] - halfh * gradc0[2] / csq0]
+    } else {
+        [ray0.t[0] - halfh * gradc0[0] / csq0, ray0.t[1] - halfh * gradc0[1] / csq0, ray0.t[2] - halfh * gradc0[2] / csq0]
+    };
     let tsq0 = ray0.t[0] * ray0.t[0] + ray0.t[1] * ray0.t[1];
+    let no_torsion0 = flat0 && tsq0 > 0.0 && ray0.t[2].is_finite();
     let phi_rate0 = |h: f64| h * (1.0 / c0) * ray0.t[2] * (ray0.t[1] * gradc0[0] - ray0.t[0] * gradc0[1]) / tsq0;
-    let ray1_phi = ray0.phi + phi_rate0(halfh);
+    let ray1_phi = if no_torsion0 { ray0.phi + 0.0 } else { ray0.phi + phi_rate0(halfh) };
 
     let cm0 = [[-cnn0 / csq0, -cmn0 / csq0], [-cmn0 / csq0, -cmm0 / csq0]];
     let matmul = |c: &[[f64; 2]; 2], q: [f64; 2]| [c[0][0] * q[0] + c[0][1] * q[1], c[1][0] * q[0] + c[1][1] * q[1]];
@@ -397,6 +410,8 @@ pub fn step3d(m: &Model3D, st: &mut State3, xs: [f64; 3], ray0: &Ray3DPt) -> Ray
     let hw1 = h * w1;
 
     let tsq1 = ray1_t[0] * ray1_t[0] + ray1_t[1] * ray1_t[1];
+    let flat1 = gradc1[0] == 0.0 && gradc1[1] == 0.0;
+    let no_torsion1 = flat1 && tsq1 > 0.0 && ray1_t[2].is_finite();
     let cm1 = [[-cnn1 / csq1, -cmn1 / csq1], [-cmn1 / csq1, -cmm1 / csq1]];
     let mq1t = matmul(&cm1, ray1_q_tilde);
     let mq1h = matmul(&cm1, ray1_q_hat);
@@ -407,13 +422,25 @@ pub fn step3d(m: &Model3D, st: &mut State3, xs: [f64; 3], ray0: &Ray3DPt) -> Ray
             ray0.x[1] + hw0 * urayt0[1] + hw1 * urayt1[1],
             ray0.x[2] + hw0 * urayt0[2] + hw1 * urayt1[2],
         ],
-        t: [
-            ray0.t[0] - hw0 * gradc0[0] / csq0 - hw1 * gradc1[0] / csq1,
-            ray0.t[1] - hw0 * gradc0[1] / csq0 - hw1 * gradc1[1] / csq1,
-            ray0.t[2] - hw0 * gradc0[2] / csq0 - hw1 * gradc1[2] / csq1,
-        ],
-        tau: ray0.tau + rdiv(hw0, C64::new(c0, s0.cimag)) + rdiv(hw1, C64::new(c1, s1.cimag)),
-        phi: ray0.phi + phi_rate0(hw0) + hw1 * (1.0 / c1) * ray1_t[2] * (ray1_t[1] * gradc1[0] - ray1_t[0] * gradc1[1]) / tsq1,
+        t: if flat0 && flat1 {
+            [ray0.t[0], ray0.t[1], ray0.t[2] - hw0 * gradc0[2] / csq0 - hw1 * gradc1[2] / csq1]
+        } else {
+            [
+                ray0.t[0] - hw0 * gradc0[0] / csq0 - hw1 * gradc1[0] / csq1,
+                ray0.t[1] - hw0 * gradc0[1] / csq0 - hw1 * gradc1[1] / csq1,
+                ray0.t[2] - hw0 * gradc0[2] / csq0 - hw1 * gradc1[2] / csq1,
+            ]
+        },
+        tau: if s0.cimag == 0.0 && s1.cimag == 0.0 {
+            C64::new(ray0.tau.re + hw0 / c0 + hw1 / c1, ray0.tau.im + 0.0 + 0.0)
+        } else {
+            ray0.tau + rdiv(hw0, C64::new(c0, s0.cimag)) + rdiv(hw1, C64::new(c1, s1.cimag))
+        },
+        phi: if no_torsion0 && no_torsion1 {
+            ray0.phi + 0.0 + 0.0
+        } else {
+            ray0.phi + phi_rate0(hw0) + hw1 * (1.0 / c1) * ray1_t[2] * (ray1_t[1] * gradc1[0] - ray1_t[0] * gradc1[1]) / tsq1
+        },
         amp: ray0.amp,
         phase: ray0.phase,
         num_top_bnc: ray0.num_top_bnc,
@@ -436,6 +463,7 @@ pub fn step3d(m: &Model3D, st: &mut State3, xs: [f64; 3], ray0: &Ray3DPt) -> Ray
     let s2 = ssp.eval3(ray2.x, &mut st.seg);
     let c2 = s2.c;
     ray2.c = c2;
+    st.last3 = (ray2.x, s2);
 
     if (st.seg.x, st.seg.y, st.seg.z) != iseg0 && matches!(ssp.kind, b'N' | b'C' | b'Q' | b'H') {
         let gradcjump = [s2.gradc[0] - gradc0[0], s2.gradc[1] - gradc0[1], s2.gradc[2] - gradc0[2]]; // precise only for c-linear layers
@@ -830,7 +858,7 @@ pub fn step2d_nx(m: &Model3D, st: &mut State3, xs: [f64; 3], tradial: [f64; 2], 
     let ssp = m.ssp;
 
     // *** Phase 1 (an Euler step)
-    let s0 = ssp.eval2_radial(ray0.x, xs, tradial, &mut st.seg);
+    let s0 = if ray0.x == st.last2.0 { st.last2.1 } else { ssp.eval2_radial(ray0.x, xs, tradial, &mut st.seg) };
     let (c0, gradc0) = (s0.c, s0.gradc);
     let csq0 = c0 * c0;
     let cnn0_csq0 = s0.crr * (ray0.t[1] * ray0.t[1]) - 2.0 * s0.crz * ray0.t[0] * ray0.t[1] + s0.czz * (ray0.t[0] * ray0.t[0]);
@@ -844,7 +872,11 @@ pub fn step2d_nx(m: &Model3D, st: &mut State3, xs: [f64; 3], tradial: [f64; 2], 
     let halfh = 0.5 * h; // first step of the modified polygon method is a half step
 
     let ray1_x = [ray0.x[0] + halfh * urayt0[0], ray0.x[1] + halfh * urayt0[1]];
-    let ray1_t = [ray0.t[0] - halfh * gradc0[0] / csq0, ray0.t[1] - halfh * gradc0[1] / csq0];
+    // ( a zero gradient component leaves the tangent component untouched: skip the division )
+    let ray1_t = [
+        if gradc0[0] != 0.0 { ray0.t[0] - halfh * gradc0[0] / csq0 } else { ray0.t[0] },
+        ray0.t[1] - halfh * gradc0[1] / csq0,
+    ];
     let ray1_p = [ray0.p[0] - halfh * cnn0_csq0 * ray0.q[0], ray0.p[1] - halfh * cnn0_csq0 * ray0.q[1]];
     let ray1_q = [ray0.q[0] + halfh * c0 * ray0.p[0], ray0.q[1] + halfh * c0 * ray0.p[1]];
 
@@ -866,8 +898,19 @@ pub fn step2d_nx(m: &Model3D, st: &mut State3, xs: [f64; 3], tradial: [f64; 2], 
 
     let mut ray2 = Ray2DPt {
         x: [ray0.x[0] + hw0 * urayt0[0] + hw1 * urayt1[0], ray0.x[1] + hw0 * urayt0[1] + hw1 * urayt1[1]],
-        t: [ray0.t[0] - hw0 * gradc0[0] / csq0 - hw1 * gradc1[0] / csq1, ray0.t[1] - hw0 * gradc0[1] / csq0 - hw1 * gradc1[1] / csq1],
-        tau: ray0.tau + rdiv(hw0, C64::new(c0, s0.cimag)) + rdiv(hw1, C64::new(c1, s1.cimag)),
+        t: [
+            if gradc0[0] != 0.0 || gradc1[0] != 0.0 {
+                ray0.t[0] - hw0 * gradc0[0] / csq0 - hw1 * gradc1[0] / csq1
+            } else {
+                ray0.t[0]
+            },
+            ray0.t[1] - hw0 * gradc0[1] / csq0 - hw1 * gradc1[1] / csq1,
+        ],
+        tau: if s0.cimag == 0.0 && s1.cimag == 0.0 {
+            C64::new(ray0.tau.re + hw0 / c0 + hw1 / c1, ray0.tau.im + 0.0 + 0.0)
+        } else {
+            ray0.tau + rdiv(hw0, C64::new(c0, s0.cimag)) + rdiv(hw1, C64::new(c1, s1.cimag))
+        },
         p: [
             ray0.p[0] - hw0 * cnn0_csq0 * ray0.q[0] - hw1 * cnn1_csq1 * ray1_q[0],
             ray0.p[1] - hw0 * cnn0_csq0 * ray0.q[1] - hw1 * cnn1_csq1 * ray1_q[1],
@@ -883,6 +926,7 @@ pub fn step2d_nx(m: &Model3D, st: &mut State3, xs: [f64; 3], tradial: [f64; 2], 
     // If we crossed an interface, apply jump condition
     let s2 = ssp.eval2_radial(ray2.x, xs, tradial, &mut st.seg);
     ray2.c = s2.c;
+    st.last2 = (ray2.x, s2);
 
     if (st.seg.x, st.seg.y, st.seg.z) != iseg0 && matches!(ssp.kind, b'N' | b'C' | b'Q' | b'H') {
         let gradcjump = [s2.gradc[0] - gradc0[0], s2.gradc[1] - gradc0[1]]; // precise only for c-linear layers
