@@ -236,6 +236,7 @@ pub fn ray_normal_unit(t: [f64; 3], phi: f64) -> ([f64; 3], [f64; 3]) {
 #[allow(clippy::too_many_arguments)]
 fn reduce_step3d(m: &Model3D, st: &mut State3, xs: [f64; 3], x0: [f64; 3], urayt: [f64; 3], iseg0: (usize, usize, usize), h: f64) -> f64 {
     const EPS: f64 = f64::EPSILON;
+    let mut any = false; // set when any crossing below is detected
     let ssp = m.ssp;
     let (isegx0, isegy0, isegz0) = iseg0;
     let x = [x0[0] + h * urayt[0], x0[1] + h * urayt[1], x0[2] + h * urayt[2]]; // make a trial step
@@ -246,8 +247,10 @@ fn reduce_step3d(m: &Model3D, st: &mut State3, xs: [f64; 3], x0: [f64; 3], urayt
     if urayt[2].abs() > EPS {
         if ssp.z[isegz0] > x[2] && isegz0 > 0 {
             h_int = (ssp.z[isegz0] - x0[2]) / urayt[2];
+            any = true;
         } else if ssp.z[isegz0 + 1] < x[2] && isegz0 + 2 < ssp.nz {
             h_int = (ssp.z[isegz0 + 1] - x0[2]) / urayt[2];
+            any = true;
         }
     }
 
@@ -258,51 +261,67 @@ fn reduce_step3d(m: &Model3D, st: &mut State3, xs: [f64; 3], x0: [f64; 3], urayt
     let mut h_top = f64::MAX;
     if dot3(topn, sub(x, topx)) > EPS {
         h_top = -dot3(sub(x0, topx), topn) / dot3(urayt, topn);
+        any = true;
     }
 
     // bottom crossing
     let mut h_bot = f64::MAX;
     if dot3(botn, sub(x, botx)) > EPS {
         h_bot = -dot3(sub(x0, botx), botn) / dot3(urayt, botn);
+        any = true;
     }
 
     // top/bottom/ocean segment crossing in x
+    // (the limits are only combined when the trial point is outside one of them,
+    // which gives the same result as combining them first)
+    let hseg = ssp.kind == b'H';
     let mut h_xseg = f64::MAX;
-    let mut xseg = [st.top.xseg[0].max(st.bot.xseg[0]), st.top.xseg[1].min(st.bot.xseg[1])];
-    if ssp.kind == b'H' {
-        xseg[0] = xseg[0].max(ssp.seg_x[isegx0]);
-        xseg[1] = xseg[1].min(ssp.seg_x[isegx0 + 1]);
-    }
     if urayt[0].abs() > EPS {
-        if x[0] < xseg[0] {
-            h_xseg = -(x0[0] - xseg[0]) / urayt[0];
-        } else if x[0] > xseg[1] {
-            h_xseg = -(x0[0] - xseg[1]) / urayt[0];
+        if x[0] < st.top.xseg[0] || x[0] < st.bot.xseg[0] || (hseg && x[0] < ssp.seg_x[isegx0]) {
+            let mut lo = st.top.xseg[0].max(st.bot.xseg[0]);
+            if hseg {
+                lo = lo.max(ssp.seg_x[isegx0]);
+            }
+            h_xseg = -(x0[0] - lo) / urayt[0];
+            any = true;
+        } else if x[0] > st.top.xseg[1] || x[0] > st.bot.xseg[1] || (hseg && x[0] > ssp.seg_x[isegx0 + 1]) {
+            let mut hi = st.top.xseg[1].min(st.bot.xseg[1]);
+            if hseg {
+                hi = hi.min(ssp.seg_x[isegx0 + 1]);
+            }
+            h_xseg = -(x0[0] - hi) / urayt[0];
+            any = true;
         }
     }
 
     // top/bottom/ocean segment crossing in y
     let mut h_yseg = f64::MAX;
-    let mut yseg = [st.top.yseg[0].max(st.bot.yseg[0]), st.top.yseg[1].min(st.bot.yseg[1])];
-    if ssp.kind == b'H' {
-        yseg[0] = yseg[0].max(ssp.seg_y[isegy0]);
-        yseg[1] = yseg[1].min(ssp.seg_y[isegy0 + 1]);
-    }
     if urayt[1].abs() > EPS {
-        if x[1] < yseg[0] {
-            h_yseg = -(x0[1] - yseg[0]) / urayt[1];
-        } else if x[1] > yseg[1] {
-            h_yseg = -(x0[1] - yseg[1]) / urayt[1];
+        if x[1] < st.top.yseg[0] || x[1] < st.bot.yseg[0] || (hseg && x[1] < ssp.seg_y[isegy0]) {
+            let mut lo = st.top.yseg[0].max(st.bot.yseg[0]);
+            if hseg {
+                lo = lo.max(ssp.seg_y[isegy0]);
+            }
+            h_yseg = -(x0[1] - lo) / urayt[1];
+            any = true;
+        } else if x[1] > st.top.yseg[1] || x[1] > st.bot.yseg[1] || (hseg && x[1] > ssp.seg_y[isegy0 + 1]) {
+            let mut hi = st.top.yseg[1].min(st.bot.yseg[1]);
+            if hseg {
+                hi = hi.min(ssp.seg_y[isegy0 + 1]);
+            }
+            h_yseg = -(x0[1] - hi) / urayt[1];
+            any = true;
         }
     }
 
     // triangle crossing within a top / bottom segment
-    let diag = |bx: [f64; 3], deltax: f64, deltay: f64| -> f64 {
+    let mut diag = |bx: [f64; 3], deltax: f64, deltay: f64| -> f64 {
         let d = sub(x, bx); // vector from node to ray end
         let d0 = sub(x0, bx); // vector from node to ray origin
         let tri_n = [-deltay, deltax, 0.0];
         let (a0, a1) = (dot3(tri_n, d0), dot3(tri_n, d));
         if (a0 > 0.0 && a1 <= 0.0) || (a0 < 0.0 && a1 >= 0.0) {
+            any = true;
             -dot3(d0, tri_n) / dot3(urayt, tri_n)
         } else {
             f64::MAX
@@ -317,16 +336,25 @@ fn reduce_step3d(m: &Model3D, st: &mut State3, xs: [f64; 3], x0: [f64; 3], urayt
     let mut h_boxz = f64::MAX;
     if (x[0] - xs[0]).abs() > m.bx.x {
         h_boxx = (m.bx.x - (x0[0] - xs[0]).abs()) / urayt[0].abs();
+        any = true;
     }
     if (x[1] - xs[1]).abs() > m.bx.y {
         h_boxy = (m.bx.y - (x0[1] - xs[1]).abs()) / urayt[1].abs();
+        any = true;
     }
     if x[2].abs() > m.bx.z {
         h_boxz = (m.bx.z - x0[2].abs()) / urayt[2].abs();
+        any = true;
     }
 
     // take limit set by shortest distance to a crossing
-    let mut h = h.min(h_int).min(h_top).min(h_bot).min(h_xseg).min(h_yseg).min(h_top_diag).min(h_bot_diag).min(h_boxx).min(h_boxy).min(h_boxz);
+    // (each limit is f64::MAX unless its crossing was detected, so the common case
+    // of no crossing at all skips the chain of minimums)
+    let mut h = if any {
+        h.min(h_int).min(h_top).min(h_bot).min(h_xseg).min(h_yseg).min(h_top_diag).min(h_bot_diag).min(h_boxx).min(h_boxy).min(h_boxz)
+    } else {
+        h.min(f64::MAX)
+    };
     if h < 1.0e-3 * m.deltas {
         // is it taking an infinitesimal step?
         h = 1.0e-3 * m.deltas; // make sure we make some motion

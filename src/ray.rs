@@ -218,6 +218,7 @@ fn reduce_step2d(
     h: f64,
 ) -> f64 {
     const EPS: f64 = f64::EPSILON;
+    let mut any = false; // set when any crossing below is detected
     let ssp = m.ssp;
     let x = [x0[0] + h * urayt[0], x0[1] + h * urayt[1]]; // make a trial step
 
@@ -226,8 +227,10 @@ fn reduce_step2d(
     if urayt[1].abs() > EPS {
         if ssp.z[isegz0] > x[1] {
             h_int = (ssp.z[isegz0] - x0[1]) / urayt[1];
+            any = true;
         } else if ssp.z[isegz0 + 1] < x[1] {
             h_int = (ssp.z[isegz0 + 1] - x0[1]) / urayt[1];
+            any = true;
         }
     }
 
@@ -237,6 +240,7 @@ fn reduce_step2d(
     if dot2(topn, d) > EPS {
         let d0 = [x0[0] - topx[0], x0[1] - topx[1]];
         h_top = -dot2(d0, topn) / dot2(urayt, topn);
+        any = true;
     }
 
     // bottom crossing
@@ -245,21 +249,29 @@ fn reduce_step2d(
     if dot2(botn, d) > EPS {
         let d0 = [x0[0] - botx[0], x0[1] - botx[1]];
         h_bot = -dot2(d0, botn) / dot2(urayt, botn);
+        any = true;
     }
 
     // top or bottom segment crossing in range
-    let mut rseg = [st.r_top_seg[0].max(st.r_bot_seg[0]), st.r_top_seg[1].min(st.r_bot_seg[1])];
-    if ssp.kind == b'Q' {
-        rseg[0] = rseg[0].max(ssp.seg_r[isegr0]);
-        rseg[1] = rseg[1].min(ssp.seg_r[isegr0 + 1]);
-    }
-
+    // (the limits are only combined when the trial point is outside one of them,
+    // which gives the same result as combining them first)
+    let qseg = ssp.kind == b'Q';
     let mut h_seg = f64::MAX;
     if urayt[0].abs() > EPS {
-        if x[0] < rseg[0] {
-            h_seg = -(x0[0] - rseg[0]) / urayt[0];
-        } else if x[0] > rseg[1] {
-            h_seg = -(x0[0] - rseg[1]) / urayt[0];
+        if x[0] < st.r_top_seg[0] || x[0] < st.r_bot_seg[0] || (qseg && x[0] < ssp.seg_r[isegr0]) {
+            let mut lo = st.r_top_seg[0].max(st.r_bot_seg[0]);
+            if qseg {
+                lo = lo.max(ssp.seg_r[isegr0]);
+            }
+            h_seg = -(x0[0] - lo) / urayt[0];
+            any = true;
+        } else if x[0] > st.r_top_seg[1] || x[0] > st.r_bot_seg[1] || (qseg && x[0] > ssp.seg_r[isegr0 + 1]) {
+            let mut hi = st.r_top_seg[1].min(st.r_bot_seg[1]);
+            if qseg {
+                hi = hi.min(ssp.seg_r[isegr0 + 1]);
+            }
+            h_seg = -(x0[0] - hi) / urayt[0];
+            any = true;
         }
     }
 
@@ -268,12 +280,20 @@ fn reduce_step2d(
     let mut h_boxz = f64::MAX;
     if x[0].abs() > m.bx.r {
         h_boxr = (m.bx.r - x0[0].abs()) / urayt[0].abs();
+        any = true;
     }
     if x[1].abs() > m.bx.z {
         h_boxz = (m.bx.z - x0[1].abs()) / urayt[1].abs();
+        any = true;
     }
 
-    let mut h = h.min(h_int).min(h_top).min(h_bot).min(h_seg).min(h_boxr).min(h_boxz);
+    // (each limit is f64::MAX unless its crossing was detected, so the common case
+    // of no crossing at all skips the chain of minimums)
+    let mut h = if any {
+        h.min(h_int).min(h_top).min(h_bot).min(h_seg).min(h_boxr).min(h_boxz)
+    } else {
+        h.min(f64::MAX)
+    };
     if h < 1.0e-3 * m.deltas {
         h = 1.0e-3 * m.deltas; // make sure we make some motion
     }
