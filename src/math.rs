@@ -95,7 +95,7 @@ pub fn norm2(v: &[f64]) -> f64 {
             let abs_x = x.abs();
             if scale < abs_x {
                 let val = scale / abs_x;
-                result = 1.0 + result * val * val;
+                result = 1.0 + result * (val * val);
                 scale = abs_x;
             } else {
                 let val = abs_x / scale;
