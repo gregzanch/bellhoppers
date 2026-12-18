@@ -2,7 +2,7 @@
 //! receivers, which sit on bearing lines (radials) through the source.
 
 use super::ray3d::{ray_normal, ray_normal_unit, Model3D, Ray3DPt};
-use crate::math::{cross3, dot2, dot3, norm2, spacing, C64, PI, RAD_DEG};
+use crate::math::{dot2, norm2, spacing, C64, PI, RAD_DEG};
 
 /// One beam / receiver contribution (`ApplyContribution`).
 #[derive(Debug, Clone, Copy)]
@@ -126,28 +126,6 @@ fn scale_beam(ray: &mut [Ray3DPt], ratio1: f64, alpha: f64, dalpha: f64, dbeta: 
     }
 }
 
-/// Index of the nearest receiver before the range `r`, clamped to `[0, NRr]`.
-#[inline(always)]
-fn rcvr_index(m: &Model3D, r: f64) -> i64 {
-    let nrr = m.rr.len() as i64;
-    if m.delta_r == 0.0 {
-        // case of just a single receiver
-        return if r > m.rr[0] { 1 } else { 0 };
-    }
-    let v = ((r - m.rr[0]) / m.delta_r).floor();
-    // the Fortran conversion of a huge value to INTEGER is undefined; saturate instead
-    let i = if v >= 2.0e9 {
-        2_000_000_000
-    } else if v <= -2.0e9 {
-        -2_000_000_000
-    } else if v.is_nan() {
-        0
-    } else {
-        v as i64 + 1
-    };
-    i.min(nrr).max(0)
-}
-
 const BEAM_WINDOW: f64 = 4.0; // kills beams outside e**(-0.5 * BeamWindow**2 )
 
 /// `Influence3DGeoHatRayCen` and `Influence3DGeoGaussianRayCen`: geometrically-spreading
@@ -208,57 +186,110 @@ pub fn influence3d_geo_raycen<S: Sink3>(m: &Model3D, xs: [f64; 3], ray: &mut [Ra
         .collect();
 
     const TOL: f64 = 1.0e-3_f32 as f64;
-    let mut xtxe1 = vec![[0.0; 3]; nsteps];
-    let mut xtxe2 = vec![[0.0; 3]; nsteps];
-    // per ( radial, step ) quantities that do not depend on the receiver depth
     let ntheta = m.t_rcvr.len();
+    let nrr = m.rr.len();
+
+    // Everything below is laid out as plain arrays over the ray steps so that the per-step
+    // arithmetic (which is done for every receiver depth and bearing, and almost never leads
+    // to a contribution) runs in tight, branch-free loops. The operations and their order are
+    // those of the original formulas, so the results are unchanged.
+    let zr: Vec<f64> = ray.iter().map(|r| r.x[2]).collect();
+    let ux: Vec<f64> = e1xe2.iter().map(|v| v[0]).collect();
+    let uy: Vec<f64> = e1xe2.iter().map(|v| v[1]).collect();
+    let uz: Vec<f64> = e1xe2.iter().map(|v| v[2]).collect();
+    // xt . ( unit tangent ), without the depth term
+    let pu: Vec<f64> = (0..nsteps).map(|is| xt[is][0] * ux[is] + xt[is][1] * uy[is]).collect();
+    // the parts of the cross products xt x e1 and xt x e2 that do not depend on depth
+    let c1a: Vec<f64> = (0..nsteps).map(|is| xt[is][1] * e1g[is][2]).collect();
+    let c1b: Vec<f64> = (0..nsteps).map(|is| xt[is][0] * e1g[is][2]).collect();
+    let c2a: Vec<f64> = (0..nsteps).map(|is| xt[is][1] * e2g[is][2]).collect();
+    let c2b: Vec<f64> = (0..nsteps).map(|is| xt[is][0] * e2g[is][2]).collect();
+    let e1x: Vec<f64> = e1g.iter().map(|v| v[0]).collect();
+    let e1y: Vec<f64> = e1g.iter().map(|v| v[1]).collect();
+    let e2x: Vec<f64> = e2g.iter().map(|v| v[0]).collect();
+    let e2y: Vec<f64> = e2g.iter().map(|v| v[1]).collect();
+
+    // per ( radial, step ): -t_rcvr . ( unit tangent ), and whether the step can be used
     let mut delta = vec![0.0; nsteps * ntheta];
     for (itheta, t) in m.t_rcvr.iter().enumerate() {
         for is in 0..nsteps {
-            delta[is + nsteps * itheta] = -dot2(*t, [e1xe2[is][0], e1xe2[is][1]]);
+            delta[is + nsteps * itheta] = -(t[0] * ux[is] + t[1] * uy[is]);
         }
     }
 
+    let mut x1x = vec![0.0; nsteps];
+    let mut x1y = vec![0.0; nsteps];
+    let mut x2x = vec![0.0; nsteps];
+    let mut x2y = vec![0.0; nsteps];
+    let mut rnum = vec![0.0; nsteps];
+    let mut mv = vec![0.0; nsteps];
+    let mut nv = vec![0.0; nsteps];
+    let mut rv = vec![0.0; nsteps];
+    let mut irv = vec![0i32; nsteps];
+
+    let rr0 = m.rr[0];
+    let delta_r = m.delta_r;
+    let hi = nrr as f64 - 1.0;
+
     for iz in 0..m.rz.len() {
-        // precalculate vector from receiver to each step of ray
+        // vector from receiver to each step of ray, crossed with the ray normals
+        let rz = m.rz[iz];
         for is in 0..nsteps {
-            xt[is][2] = ray[is].x[2] - m.rz[iz];
-            xtxe1[is] = cross3(xt[is], e1g[is]);
-            xtxe2[is] = cross3(xt[is], e2g[is]);
+            let xt2 = zr[is] - rz;
+            x1x[is] = c1a[is] - xt2 * e1y[is];
+            x1y[is] = xt2 * e1x[is] - c1b[is];
+            x2x[is] = c2a[is] - xt2 * e2y[is];
+            x2y[is] = xt2 * e2x[is] - c2b[is];
+            rnum[is] = -(pu[is] + xt2 * uz[is]);
         }
 
         for (itheta, t_rcvr) in m.t_rcvr.iter().enumerate() {
-            let t_rcvr = *t_rcvr;
+            let (t0, t1) = (t_rcvr[0], t_rcvr[1]);
             let delta = &delta[nsteps * itheta..nsteps * (itheta + 1)];
+
+            // *** coordinates of the intercept of each step's normal plane with the radial ***
+            for is in 0..nsteps {
+                let d = delta[is];
+                mv[is] = (t0 * x1x[is] + t1 * x1y[is]) / d;
+                nv[is] = -(t0 * x2x[is] + t1 * x2y[is]) / d;
+                rv[is] = rnum[is] / d;
+            }
+            // index of nearest rcvr before normal, clamped to [ 0, NRr ]
+            if delta_r == 0.0 {
+                for is in 0..nsteps {
+                    irv[is] = (rv[is] > rr0) as i32; // case of just a single receiver
+                }
+            } else {
+                for is in 0..nsteps {
+                    let v = ((rv[is] - rr0) / delta_r).floor();
+                    irv[is] = v.max(-1.0).min(hi) as i32 + 1;
+                }
+            }
+
             // step along the beam ...
             // Most of the time the beam makes no contribution to a receiver
             for is in 1..nsteps {
-                // *** Compute coordinates of intercept: nB, mB, rB ***
+                let ir_a = irv[is - 1] as i64;
+                let ir_b = irv[is] as i64;
+                if ir_a == ir_b || !live[is - 1] {
+                    continue;
+                }
                 let delta_a = delta[is - 1];
                 let delta_b = delta[is];
                 if delta_a.abs() < TOL || delta_b.abs() < TOL {
                     continue; // ray normal || radial of rcvr line
                 }
-                let m_a = dot2(t_rcvr, [xtxe1[is - 1][0], xtxe1[is - 1][1]]) / delta_a;
-                let m_b = dot2(t_rcvr, [xtxe1[is][0], xtxe1[is][1]]) / delta_b;
+                let (m_a, m_b) = (mv[is - 1], mv[is]);
+                let (n_a, n_b) = (nv[is - 1], nv[is]);
+                let (r_a, r_b) = (rv[is - 1], rv[is]);
                 // Possible contribution if max possible beamwidth > min possible distance to receiver
-                if gaussian && !(max_radius_m[is - 1] > m_a.abs().min(m_b.abs()) || m_a * m_b < 0.0) {
+                if gaussian
+                    && (!(max_radius_m[is - 1] > m_a.abs().min(m_b.abs()) || m_a * m_b < 0.0)
+                        || !(max_radius_n[is - 1] > n_a.abs().min(n_b.abs()) || n_a * n_b < 0.0))
+                {
                     continue;
                 }
-                let n_a = -dot2(t_rcvr, [xtxe2[is - 1][0], xtxe2[is - 1][1]]) / delta_a;
-                let n_b = -dot2(t_rcvr, [xtxe2[is][0], xtxe2[is][1]]) / delta_b;
-                if gaussian && !(max_radius_n[is - 1] > n_a.abs().min(n_b.abs()) || n_a * n_b < 0.0) {
-                    continue;
-                }
-                let r_a = -dot3(xt[is - 1], e1xe2[is - 1]) / delta_a;
-                let r_b = -dot3(xt[is], e1xe2[is]) / delta_b;
 
-                let ir_a = rcvr_index(m, r_a);
-                let ir_b = rcvr_index(m, r_b);
-
-                if ir_a == ir_b || !live[is - 1] {
-                    continue;
-                }
                 // *** Compute contributions to bracketed receivers ***
                 let (r0, r1) = (&ray[is - 1], &ray[is]);
                 let dq_tilde = [r1.q_tilde[0] - r0.q_tilde[0], r1.q_tilde[1] - r0.q_tilde[1]];
@@ -411,24 +442,31 @@ pub fn influence3d_geo_cart<S: Sink3>(m: &Model3D, xs: [f64; 3], ray: &mut [Ray3
                             } else {
                                 (0, nrz)
                             };
+                            // the parts of the dot products with the ray tangent and normals that
+                            // do not depend on the receiver depth
+                            let (dx, dy) = (x_rcvr[0] - x_ray[0], x_rcvr[1] - x_ray[1]);
+                            let pt = dx * urayt[0] + dy * urayt[1];
+                            let pe1 = dx * e1[0] + dy * e1[1];
+                            let pe2 = dx * e2[0] + dy * e2[1];
                             for iz in iz0..iz1 {
                                 let z = m.rz[iz];
                                 if z < zmin || z > zmax {
                                     continue;
                                 }
-                                let x_rcvr_ray = [x_rcvr[0] - x_ray[0], x_rcvr[1] - x_ray[1], z - x_ray[2]];
+                                let dz = z - x_ray[2];
 
                                 // linear interpolation of q's
                                 // ( s can be outside [0, 1] when the beam is extrapolated outside the ray segment )
-                                let s = dot3(x_rcvr_ray, urayt) / rlen; // proportional distance along ray
+                                let s = (pt + dz * urayt[2]) / rlen; // proportional distance along ray
                                 let q_tilde = [r0.q_tilde[0] + s * dq_tilde[0], r0.q_tilde[1] + s * dq_tilde[1]];
                                 let q_hat = [r0.q_hat[0] + s * dq_hat[0], r0.q_hat[1] + s * dq_hat[1]];
 
-                                let l1 = norm2(&q_tilde); // beamwidth is length of the vector
-                                let l2 = norm2(&q_hat);
+                                // beamwidths are the lengths of the vectors ( only tested against zero )
+                                let l1_zero = q_tilde[0] == 0.0 && q_tilde[1] == 0.0;
+                                let l2_zero = q_hat[0] == 0.0 && q_hat[1] == 0.0;
 
-                                let n = dot3(x_rcvr_ray, e1).abs(); // normal distance to ray
-                                let mm = dot3(x_rcvr_ray, e2).abs(); // normal distance to ray
+                                let n = (pe1 + dz * e1[2]).abs(); // normal distance to ray
+                                let mm = (pe2 + dz * e2[2]).abs(); // normal distance to ray
 
                                 // represent (m, n) as a linear combination a q + b q
                                 let det_q_int = q_tilde[0] * q_hat[1] - q_hat[0] * q_tilde[1]; // area of parallelogram formed by ray tube
@@ -440,7 +478,7 @@ pub fn influence3d_geo_cart<S: Sink3>(m: &Model3D, xs: [f64; 3], ray: &mut [Ray3
 
                                 // receiver is outside the beam?
                                 let out = if gaussian { a + b > BEAM_WINDOW } else { a.max(b) > 1.0 };
-                                if out || l1 == 0.0 || l2 == 0.0 {
+                                if out || l1_zero || l2_zero {
                                     continue;
                                 }
 

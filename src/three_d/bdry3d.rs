@@ -130,7 +130,7 @@ impl Bdry3D {
             return Err(BhError::fatal(which, format!("Unknown option for selecting {what} interpolation")));
         }
 
-        let mut read_axis = |rd: &mut LdReader| -> Result<Vec<f64>> {
+        let read_axis = |rd: &mut LdReader| -> Result<Vec<f64>> {
             let mut n = 0usize;
             rd.record().usize(&mut n)?;
             if n < 2 {
