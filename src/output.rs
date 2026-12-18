@@ -85,16 +85,24 @@ pub fn write_shd(path: &Path, env: &Environment, field: &Field) -> Result<()> {
     rec(&mut f, 9, &f32s(&pos.rz))?;
     rec(&mut f, 10, &f64s(&pos.rr))?;
 
-    // the field: records follow each other in the order source, bearing, depth
+    // the field: one record per receiver depth, in the order source x, source y, bearing,
+    // source depth, receiver depth (for a 2D run that is simply source depth, receiver depth)
     let nrow = field.pressure.len() / field.n_rr.max(1);
     let mut b = Vec::with_capacity(8 * field.n_rr);
+    let (fsz, fth, frz) = (field.n_sz.max(1), field.n_theta.max(1), field.n_rz.max(1));
     for row in 0..nrow {
         b.clear();
         for p in &field.pressure[row * field.n_rr..(row + 1) * field.n_rr] {
             b.extend_from_slice(&p.re.to_le_bytes());
             b.extend_from_slice(&p.im.to_le_bytes());
         }
-        rec(&mut f, 11 + row as u64, &b)?;
+        // row = ( ( isxy * n_sz + isz ) * n_theta + itheta ) * n_rz + iz
+        let iz = row % frz;
+        let itheta = (row / frz) % fth;
+        let isz = (row / (frz * fth)) % fsz;
+        let isxy = row / (frz * fth * fsz);
+        let irec = ((isxy * fth + itheta) * fsz + isz) * frz + iz;
+        rec(&mut f, 11 + irec as u64, &b)?;
     }
     // pad the last record to its full length, as a direct-access file would be
     let end = (10 + nrow as u64) * rec_bytes;
@@ -121,7 +129,9 @@ pub fn write_ray_file(path: &Path, env: &Environment, rays: &[RayPath]) -> Resul
     writeln!(f, " {:>24}", fmt_g(env.bot.depth))?;
     writeln!(f, " '{}'", if env.three_d { "xyz" } else { "rz" })?;
     for r in rays {
-        writeln!(f, " {:>24}", fmt_g(r.alpha0))?;
+        // BELLHOP writes the take-off angle in degrees, BELLHOP3D in radians
+        let alpha0 = if r.is_3d { r.alpha0.to_radians() } else { r.alpha0 };
+        writeln!(f, " {:>24}", fmt_g(alpha0))?;
         writeln!(f, " {:>11} {:>11} {:>11}", r.points.len(), r.num_top_bnc, r.num_bot_bnc)?;
         if r.is_3d {
             for p in &r.points {
@@ -164,6 +174,20 @@ fn fmt_g32(x: f32) -> String {
     }
 }
 
+/// The order in which BELLHOP writes the sources of an arrivals file: source depth
+/// outermost, then source x and y. Yields indices into `Arrivals::arr` blocks.
+fn source_order(arr: &Arrivals) -> Vec<usize> {
+    let mut v = Vec::with_capacity(arr.n_sx * arr.n_sy * arr.n_sz);
+    for isz in 0..arr.n_sz {
+        for isx in 0..arr.n_sx {
+            for isy in 0..arr.n_sy {
+                v.push((isx * arr.n_sy + isy) * arr.n_sz + isz);
+            }
+        }
+    }
+    v
+}
+
 /// Writes an ASCII arrivals file (`WriteArrivalsASCII` / `WriteArrivalsASCII3D`).
 pub fn write_arrivals_ascii(path: &Path, env: &Environment, arr: &Arrivals) -> Result<()> {
     let mut f = BufWriter::new(File::create(path)?);
@@ -188,8 +212,7 @@ pub fn write_arrivals_ascii(path: &Path, env: &Environment, arr: &Arrivals) -> R
     }
 
     let per_src = arr.n_theta * arr.n_rz * arr.n_rr;
-    let nsrc = arr.n_sx * arr.n_sy * arr.n_sz;
-    for isrc in 0..nsrc {
+    for isrc in source_order(arr) {
         let block = &arr.arr[isrc * per_src..(isrc + 1) * per_src];
         writeln!(f, " {}", block.iter().map(|l| l.len()).max().unwrap_or(0))?;
         for list in block {
@@ -270,8 +293,7 @@ pub fn write_arrivals_binary(path: &Path, env: &Environment, arr: &Arrivals) -> 
     }
 
     let per_src = arr.n_theta * arr.n_rz * arr.n_rr;
-    let nsrc = arr.n_sx * arr.n_sy * arr.n_sz;
-    for isrc in 0..nsrc {
+    for isrc in source_order(arr) {
         let block = &arr.arr[isrc * per_src..(isrc + 1) * per_src];
         let maxn = block.iter().map(|l| l.len()).max().unwrap_or(0) as i32;
         rec(&mut f, &maxn.to_le_bytes())?;
