@@ -1,0 +1,44 @@
+# Compiler settings for GNU gfortran.
+# This file is read by the top-level Makefile through ONE active 'include' line;
+# FC and FFLAGS are exported to the Makefiles in the subdirectories.
+# To use a different set of options, activate (uncomment) one FFLAGS line below and comment out the others.
+
+# *** GNU Compiler Collection GFORTRAN
+
+# use -march=generic if you get warning messages about instructions that don't make sense
+# -march=generic assumes an old Intel architecture that the newer versions can all execute (slowly)
+# -mcpu=native should normally be the best; however, it produced AVX instructions on the Mac that the default assembler could not process
+# -O2 was the highest level of optimization that worked under Windows
+
+# -static can be used to tell gfortran not to rely on a dynamic link library (the compiler may or may not support)
+# -static does not seem to work on Macs though, and produces larger executables
+
+# Have had various problems where some installed dynamic link library is incompatible with the one the compiler used and expects at run time
+# For instance, Matlab changes paths and may point to an incompatible library.
+# One user found that it was necessary to delete /usr/local/gfortran/lib/libquadmath.dylib to force a static link. See:
+# http://stackoverflow.com/questions/17590525/correct-way-to-statically-link-in-gfortran-libraries-on-osx
+#
+
+export FC=gfortran
+
+# export FFLAGS= -mcpu=native  -Wall -std=gnu -O3 -ffast-math -funroll-all-loops -msse3 -fomit-frame-pointer -mtune=native -Q
+# -L/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX10.8.sdk/usr/lib
+# export FFLAGS= -mcpu=native          -Waliasing -Wampersand -Wsurprising -Wintrinsics-std -Wno-tabs -Wintrinsic-shadow -Wline-truncation -std=f2008 -O3 -ffast-math -funroll-all-loops -fomit-frame-pointer -mtune=native
+# export FFLAGS= -mcpu=native          -Waliasing -Wampersand -Wsurprising -Wintrinsics-std -Wno-tabs -Wintrinsic-shadow -Wline-truncation -std=gnu -O3 -ffast-math -funroll-all-loops -fomit-frame-pointer -frecursive
+# export FFLAGS= -mcpu=native          -Waliasing -Wampersand -Wsurprising -Wintrinsics-std -Wno-tabs -Wintrinsic-shadow -Wline-truncation -Wextra -Wconversion -std=gnu -O3 -ffast-math -funroll-all-loops -fomit-frame-pointer
+# export FFLAGS= -mcpu=native          -Waliasing -Wampersand -Wsurprising -Wintrinsics-std -Wno-tabs -Wintrinsic-shadow -Wline-truncation -std=gnu -O3 -ffast-math -funroll-all-loops -fomit-frame-pointer -floop-parallelize-all -ftree-parallelize-loops=8
+export FFLAGS= -fopenmp -mcpu=native          -Waliasing -Wampersand -Wsurprising -Wintrinsics-std -Wno-tabs -Wintrinsic-shadow -Wline-truncation -std=gnu -O3 -funroll-all-loops -fomit-frame-pointer
+
+# Compilation and run-time diagnostics on:
+# omni.env fails trap=invalid
+#export FFLAGS= -mcpu=native -ffpe-trap=invalid,zero,overflow,underflow,inexact,denormal -Wall                  -std=gnu -O1 -fcheck=all -fbacktrace -finit-real=nan
+#export FFLAGS= -mcpu=native -ffpe-trap=invalid,zero,overflow,underflow -Wall                  -std=gnu -O1 -fcheck=all -fbacktrace -finit-real=nan -g
+#export FFLAGS= -mcpu=native -ffpe-trap=zero,overflow         -Wall -pedantic-errors -std=gnu -O1 -fcheck=all -fbacktrace -finit-real=nan
+#export FFLAGS= -mcpu=native -g -ffpe-trap=invalid         -Wall -pedantic-errors -std=gnu -O1 -fcheck=all -fbacktrace -finit-real=nan
+
+# Profiling:
+
+# I read that the -pg flag is needed for profiling, but there's some problem with the library and it doesn't compile
+# It does compile with just the -p and -g flags but does not appear to have enough info for the xcode instruments
+# export FFLAGS= -p -g -pg -mcpu=native -Wall -std=gnu
+# export FFLAGS= -p -g -mcpu=native -Bstatic -Waliasing -Wampersand -Wsurprising -Wintrinsics-std -Wno-tabs -Wintrinsic-shadow -Wline-truncation -std=gnu -O3 -ffast-math -funroll-all-loops -fcheck=all

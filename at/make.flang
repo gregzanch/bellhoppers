@@ -1,0 +1,15 @@
+# Compiler settings for flang (the new LLVM flang).
+# This file is read by the top-level Makefile through ONE active 'include' line;
+# FC and FFLAGS are exported to the Makefiles in the subdirectories.
+# To use a different set of options, activate (uncomment) one FFLAGS line below and comment out the others.
+
+# *** flang FORTRAN
+
+# Compilation flags for the NEW flang compiler that is now part of the LLVM
+# toolchain. This is NOT the "classic" flang compiler based on the open
+# sourced version of The Portland Group FORTRAN compiler. For release 22,
+# see: https://releases.llvm.org/22.1.0/tools/flang/docs/index.html
+
+export FC=flang-22
+ 
+export FFLAGS= -std=f2018 -mcpu=native -O2 -Winteroperability -Wportability -Wunused-variable

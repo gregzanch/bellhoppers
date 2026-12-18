@@ -1,0 +1,18 @@
+# Compiler settings for the Portland Group (pgfortran) compiler.
+# This file is read by the top-level Makefile through ONE active 'include' line;
+# FC and FFLAGS are exported to the Makefiles in the subdirectories.
+# To use a different set of options, activate (uncomment) one FFLAGS line below and comment out the others.
+
+# *** Portland Group FORTRAN
+# -Mnoframe caused erroneous results
+# -Munroll  caused erroneous results
+# These are defaults under -fast, so can't use -fast either
+
+export FC=pgfortran
+# export FFLAGS= -Mconcur
+# export FFLAGS= -fast
+# export FFLAGS= -O2 -Munroll=c:1 -Mnoframe -Mlre -Mpre -Mvect=sse -Mcache_align -Mflushz -Mvect
+export FFLAGS= -O2 -Mlre -Mpre -Mvect=sse -Mcache_align -Mflushz -Mvect
+
+# compilation diagnostics on:
+# export FFLAGS= -g -Minfo=ccff -Minform=inform -C

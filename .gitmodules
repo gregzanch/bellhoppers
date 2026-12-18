@@ -1,0 +1,3 @@
+[submodule "bellhopcuda"]
+	path = bellhopcuda
+	url = https://github.com/A-New-Bellhope/bellhopcuda
