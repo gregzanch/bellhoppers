@@ -1,7 +1,7 @@
 //! Cubic spline (de Boor's `CSPLINE`, as modified by Wales) and the monotone PCHIP
 //! interpolant used for sound speed profiles.
 
-use crate::math::C64;
+use crate::math::{cdiv, C64};
 
 /// Computes the cubic spline coefficients in place.
 ///
@@ -19,7 +19,7 @@ pub fn cspline(tau: &[f64], c: &mut [[C64; 4]], n: usize, ibcbeg: i32, ibcend: i
 
     for m in 1..n {
         c[m][2] = C64::new(tau[m] - tau[m - 1], 0.0);
-        c[m][3] = (c[m][0] - c[m - 1][0]) / c[m][2];
+        c[m][3] = cdiv(c[m][0] - c[m - 1][0], c[m][2]);
     }
 
     // beginning boundary condition
@@ -27,7 +27,7 @@ pub fn cspline(tau: &[f64], c: &mut [[C64; 4]], n: usize, ibcbeg: i32, ibcend: i
         if n > 2 {
             c[0][3] = c[2][2];
             c[0][2] = c[1][2] + c[2][2];
-            c[0][1] = ((c[1][2] + 2.0 * c[0][2]) * c[1][3] * c[2][2] + c[1][2] * c[1][2] * c[2][3]) / c[0][2];
+            c[0][1] = cdiv((c[1][2] + 2.0 * c[0][2]) * c[1][3] * c[2][2] + c[1][2] * c[1][2] * c[2][3], c[0][2]);
         } else {
             c[0][3] = one;
             c[0][2] = one;
@@ -44,7 +44,7 @@ pub fn cspline(tau: &[f64], c: &mut [[C64; 4]], n: usize, ibcbeg: i32, ibcend: i
 
     // running calculations to n-1 (not executed if n = 2)
     for m in 1..l {
-        g = -c[m + 1][2] / c[m - 1][3];
+        g = cdiv(-c[m + 1][2], c[m - 1][3]);
         c[m][1] = g * c[m - 1][1] + 3.0 * (c[m][2] * c[m + 1][3] + c[m + 1][2] * c[m][3]);
         c[m][3] = g * c[m - 1][2] + 2.0 * (c[m][2] + c[m + 1][2]);
     }
@@ -58,39 +58,41 @@ pub fn cspline(tau: &[f64], c: &mut [[C64; 4]], n: usize, ibcbeg: i32, ibcend: i
             } else if (n == 3 && ibcbeg == 0) || n == 2 {
                 c[nn][1] = 2.0 * c[nn][3];
                 c[nn][3] = one;
-                g = -1.0 / c[nn - 1][3];
+                g = cdiv(C64::new(-1.0, 0.0), c[nn - 1][3]);
             } else {
                 g = c[nn - 1][2] + c[nn][2];
-                c[nn][1] = ((c[nn][2] + 2.0 * g) * c[nn][3] * c[nn - 1][2]
-                    + c[nn][2] * c[nn][2] * (c[nn - 1][0] - c[nn - 2][0]) / c[nn - 1][2])
-                    / g;
-                g = -g / c[nn - 1][3];
+                c[nn][1] = cdiv(
+                    (c[nn][2] + 2.0 * g) * c[nn][3] * c[nn - 1][2]
+                        + cdiv(c[nn][2] * c[nn][2] * (c[nn - 1][0] - c[nn - 2][0]), c[nn - 1][2]),
+                    g,
+                );
+                g = cdiv(-g, c[nn - 1][3]);
                 c[nn][3] = c[nn - 1][2];
             }
         } else if ibcend == 2 {
             c[nn][1] = 3.0 * c[nn][3] + c[nn][1] * c[nn][2] / 2.0;
             c[nn][3] = C64::new(2.0, 0.0);
-            g = -1.0 / c[nn - 1][3];
+            g = cdiv(C64::new(-1.0, 0.0), c[nn - 1][3]);
         }
 
         if ibcbeg > 0 || n > 2 {
             c[nn][3] = g * c[nn - 1][2] + c[nn][3];
-            c[nn][1] = (g * c[nn - 1][1] + c[nn][1]) / c[nn][3];
+            c[nn][1] = cdiv(g * c[nn - 1][1] + c[nn][1], c[nn][3]);
         }
     }
 
     // run the ending boundary effect back through the equations
     for j in (0..l).rev() {
-        c[j][1] = (c[j][1] - c[j][2] * c[j + 1][1]) / c[j][3];
+        c[j][1] = cdiv(c[j][1] - c[j][2] * c[j + 1][1], c[j][3]);
     }
 
     // final calculations
     for i in 1..n {
         let dtau = c[i][2];
-        let divdf1 = (c[i][0] - c[i - 1][0]) / dtau;
+        let divdf1 = cdiv(c[i][0] - c[i - 1][0], dtau);
         let divdf3 = c[i - 1][1] + c[i][1] - 2.0 * divdf1;
-        c[i - 1][2] = 2.0 * (divdf1 - c[i - 1][1] - divdf3) / dtau;
-        c[i - 1][3] = (divdf3 / dtau) * (6.0 / dtau);
+        c[i - 1][2] = cdiv(2.0 * (divdf1 - c[i - 1][1] - divdf3), dtau);
+        c[i - 1][3] = cdiv(divdf3, dtau) * cdiv(C64::new(6.0, 0.0), dtau);
     }
 
     // curvature at the last point

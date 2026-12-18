@@ -208,7 +208,17 @@ fn run2d_inner(m: &Model2D, opts: &RunOptions) -> Result<Output> {
             let gaussian = matches!(m.beam_kind[0], b'B' | b'b');
             let use_gpu = match opts.backend {
                 Backend::Cpu => false,
-                Backend::Gpu | Backend::Auto => crate::gpu::supports(m),
+                Backend::Auto => crate::gpu::supports(m),
+                Backend::Gpu => {
+                    if !crate::gpu::supports(m) {
+                        return Err(BhError::Gpu(if crate::gpu::available() {
+                            "the GPU backend handles geometric hat and Gaussian beams in Cartesian coordinates on a rectilinear receiver grid; use Backend::Auto to fall back to the CPU for other runs".into()
+                        } else {
+                            "bellhoppers was built without the `gpu` feature".into()
+                        }));
+                    }
+                    true
+                }
             };
             for isz in 0..nsz {
                 let src = source_ctx(m, isz);

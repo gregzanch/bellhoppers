@@ -52,7 +52,7 @@ pub fn write_shd(path: &Path, env: &Environment, field: &Field) -> Result<()> {
     let rec_bytes = 4 * lrecl as u64;
 
     let mut f = BufWriter::new(File::create(path)?);
-    let mut rec = |f: &mut BufWriter<File>, irec: u64, bytes: &[u8]| -> std::io::Result<()> {
+    let rec = |f: &mut BufWriter<File>, irec: u64, bytes: &[u8]| -> std::io::Result<()> {
         f.seek(SeekFrom::Start((irec - 1) * rec_bytes))?;
         f.write_all(bytes)
     };

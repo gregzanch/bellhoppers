@@ -3,7 +3,7 @@
 //! Every routine is generic over a [`Sink`], which decides what a contribution turns into:
 //! complex pressure, intensity, arrivals or eigenrays.
 
-use crate::math::{dot2, norm2, spacing, C64, CI, PI, RAD_DEG};
+use crate::math::{cdiv, cexp, csqrt, dot2, norm2, rdiv, spacing, C64, CI, PI, RAD_DEG};
 use crate::ray::{Model2D, Ray2DPt};
 use crate::ssp::SspSeg;
 
@@ -57,7 +57,7 @@ impl Sink for FieldSink<'_> {
         if self.coherent {
             // Amp * EXP( -i ( omega * delay - phaseInt ) )
             let arg = self.omega * c.delay.re - c.phase_int;
-            let mag = c.amp * (self.omega * c.delay.im).exp();
+            let mag = if c.delay.im == 0.0 { c.amp } else { c.amp * (self.omega * c.delay.im).exp() };
             let (s, co) = arg.sin_cos();
             u.re += mag * co;
             u.im -= mag * s;
@@ -292,18 +292,12 @@ pub fn geo_cart_crossings<F: FnMut(&GeoSeg, usize)>(m: &Model2D, ray: &[Ray2DPt]
         let x_ray = r0.x;
 
         // compute normalized tangent (compute it because we need to measure the step length)
-        let mut rayt = [r1.x[0] - r0.x[0], r1.x[1] - r0.x[1]];
-        let rlen = norm2(&rayt);
-        if rlen < 1.0e3 * spacing(r1.x[0]) {
+        let d = [r1.x[0] - r0.x[0], r1.x[1] - r0.x[1]];
+        let dup_tol = 1.0e3 * spacing(r1.x[0]);
+        // ( the length is only needed when a receiver range is crossed, or to detect a duplicate point )
+        if d[0].abs() < dup_tol && d[1].abs() < dup_tol && norm2(&d) < dup_tol {
             continue; // if duplicate point in ray, skip to next step along the ray
         }
-        rayt = [rayt[0] / rlen, rayt[1] / rlen];
-        let rayn = [-rayt[1], rayt[0]];
-
-        let rcvr_decl_angle = if arrivals { RAD_DEG * rayt[1].atan2(rayt[0]) } else { 0.0 };
-
-        let dqds = r1.q[0] - r0.q[0];
-        let dtau = r1.tau - r0.tau;
 
         let q = r0.q[0];
         if caustic(q, q_old) {
@@ -311,57 +305,65 @@ pub fn geo_cart_crossings<F: FnMut(&GeoSeg, usize)>(m: &Model2D, ray: &[Ray2DPt]
         }
         q_old = q;
 
-        let (radius_max, sigma_floor);
-        if gaussian {
-            // calculate beam width
-            let lambda = r0.c / m.freq;
-            sigma_floor = ((0.01_f32 as f64) * r1.tau.re * r1.c).min(lambda);
-            let mut sigma = r0.q[0].abs().max(r1.q[0].abs()) / q0; // beam radius (normal to ray)
-            sigma = sigma.max(sigma_floor); // min lambda, unless near
-            sigma /= rayt[0].abs(); // projected onto vertical line
-            radius_max = BEAM_WINDOW * sigma;
-        } else {
-            sigma_floor = 0.0;
-            radius_max = r0.q[0].abs().max(r1.q[0].abs()) / q0 / rayt[0].abs(); // beam radius projected onto vertical line
-        }
-
-        // depth limits of beam
-        let (zmin, zmax) = if rayt[0].abs() > 0.5 {
-            (r0.x[1].min(r1.x[1]) - radius_max, r0.x[1].max(r1.x[1]) + radius_max) // shallow angle ray
-        } else {
-            (-f64::MAX, f64::MAX) // steep angle ray
-        };
-
-        let seg = GeoSeg {
-            is: is + 1,
-            x_ray,
-            rayt,
-            rayn,
-            rlen,
-            q_prev: r0.q[0],
-            dqds,
-            q_old,
-            tau_prev: r0.tau,
-            dtau,
-            amp: ratio1 * r1.amp,
-            c: r1.c,
-            phase: r0.phase + phase,
-            zmin,
-            zmax,
-            q0,
-            sigma_floor,
-            rcvr_decl_angle,
-            num_top_bnc: r1.num_top_bnc,
-            num_bot_bnc: r1.num_bot_bnc,
-        };
-
         // compute beam influence for this segment of the ray
         let (rmin, rmax) = (ra.min(rb), ra.max(rb));
+        let mut seg: Option<GeoSeg> = None;
         loop {
             let r = rr[ir - 1];
             // is Rr( ir ) contained in [ rA, rB )? Then compute beam influence
             if r >= rmin && r < rmax {
-                f(&seg, ir - 1);
+                let seg = seg.get_or_insert_with(|| {
+                    let rlen = norm2(&d);
+                    let rayt = [d[0] / rlen, d[1] / rlen]; // unit tangent to ray
+                    let rayn = [-rayt[1], rayt[0]]; // unit normal to ray
+                    let rcvr_decl_angle = if arrivals { RAD_DEG * rayt[1].atan2(rayt[0]) } else { 0.0 };
+
+                    let (radius_max, sigma_floor);
+                    if gaussian {
+                        // calculate beam width
+                        let lambda = r0.c / m.freq;
+                        sigma_floor = ((0.01_f32 as f64) * r1.tau.re * r1.c).min(lambda);
+                        let mut sigma = r0.q[0].abs().max(r1.q[0].abs()) / q0; // beam radius (normal to ray)
+                        sigma = sigma.max(sigma_floor); // min lambda, unless near
+                        sigma /= rayt[0].abs(); // projected onto vertical line
+                        radius_max = BEAM_WINDOW * sigma;
+                    } else {
+                        sigma_floor = 0.0;
+                        // beam radius projected onto vertical line
+                        radius_max = r0.q[0].abs().max(r1.q[0].abs()) / q0 / rayt[0].abs();
+                    }
+
+                    // depth limits of beam
+                    let (zmin, zmax) = if rayt[0].abs() > 0.5 {
+                        (r0.x[1].min(r1.x[1]) - radius_max, r0.x[1].max(r1.x[1]) + radius_max) // shallow angle ray
+                    } else {
+                        (-f64::MAX, f64::MAX) // steep angle ray
+                    };
+
+                    GeoSeg {
+                        is: is + 1,
+                        x_ray,
+                        rayt,
+                        rayn,
+                        rlen,
+                        q_prev: r0.q[0],
+                        dqds: r1.q[0] - r0.q[0],
+                        q_old,
+                        tau_prev: r0.tau,
+                        dtau: r1.tau - r0.tau,
+                        amp: ratio1 * r1.amp,
+                        c: r1.c,
+                        phase: r0.phase + phase,
+                        zmin,
+                        zmax,
+                        q0,
+                        sigma_floor,
+                        rcvr_decl_angle,
+                        num_top_bnc: r1.num_top_bnc,
+                        num_bot_bnc: r1.num_bot_bnc,
+                    }
+                });
+                f(seg, ir - 1);
             }
 
             // bump receiver index, ir, towards rB
@@ -465,7 +467,20 @@ pub fn influence_geo_cart<S: Sink>(m: &Model2D, ray: &[Ray2DPt], alpha: f64, gau
     geo_cart_crossings(m, ray, alpha, gaussian, |seg, ir| geo_cart_column(m, seg, ir, gaussian, sink));
 }
 
+/// Indices of the sorted depths `rz` that lie in `[ zlo, zhi ]`, padded a little so that
+/// round-off can never exclude a receiver the exact test would accept.
+#[inline(always)]
+fn depth_window(rz: &[f64], zlo: f64, zhi: f64) -> (usize, usize) {
+    let pad = 1.0e-9 * (zhi - zlo).abs() + 1.0e-9 * zlo.abs().max(zhi.abs()) + 1.0e-12;
+    (rz.partition_point(|&z| z < zlo - pad), rz.partition_point(|&z| z <= zhi + pad))
+}
+
 /// `InfluenceGeoHatRayCen`: geometrically-spreading hat-shaped beams in ray-centered coordinates.
+///
+/// The original loops over every receiver depth and, inside, over every step of the ray.
+/// Here the loops are interchanged and, for each ray step, only the depths that the beam can
+/// reach are visited; each receiver still gets exactly the same contributions in the same
+/// order. (Eigenray runs keep the original nesting so that rays are reported in the same order.)
 pub fn influence_geo_hat_raycen<S: Sink>(m: &Model2D, ray: &[Ray2DPt], alpha: f64, sink: &mut S) {
     let nsteps = ray.len();
     if nsteps < 2 {
@@ -507,84 +522,124 @@ pub fn influence_geo_hat_raycen<S: Sink>(m: &Model2D, ray: &[Ray2DPt], alpha: f6
         }
     };
 
-    for iz in 0..m.nrz_per_range {
-        let zr = m.rz[iz];
-        let (mut na, mut ra, mut ira);
+    // state at the start of the ray for receiver depth zr
+    let start_state = |zr: f64| -> (f64, f64, i64) {
         if znv[0].abs() < 1.0e-6 {
-            // normal parallel to horizontal receiver line
-            na = 1.0e10;
-            ra = 1.0e10;
-            ira = 1;
+            (1.0e10, 1.0e10, 1) // normal parallel to horizontal receiver line
         } else {
-            na = (zr - ray[0].x[1]) / znv[0];
-            ra = ray[0].x[0] + na * rnv[0];
-            ira = index(ra);
+            let na = (zr - ray[0].x[1]) / znv[0];
+            let ra = ray[0].x[0] + na * rnv[0];
+            (na, ra, index(ra))
         }
+    };
 
-        for is in 1..nsteps {
-            // Compute ray-centered coordinates, (znV, rnV)
-            if znv[is].abs() < 1.0e-10 {
-                continue; // If normal parallel to TL-line, skip to next step on ray
+    // contributions of the ray segment ending at step `is` to the receivers between irA and irB
+    let segment = |sink: &mut S, iz: usize, is: usize, na: f64, ra: f64, ira: i64, nb: f64, rb: f64, irb: i64| {
+        let q_old = ray[is - 1].q[0]; // used to track KMAH index
+        let rcvr_decl_angle = RAD_DEG * ray[is].t[1].atan2(ray[is].t[0]);
+        let dq = ray[is].q[0] - ray[is - 1].q[0];
+        let dtau = ray[is].tau - ray[is - 1].tau;
+
+        let (start, end, step) = if irb > ira { (ira + 1, irb, 1) } else { (ira, irb + 1, -1) };
+        let mut ir = start;
+        loop {
+            if (step > 0 && ir > end) || (step < 0 && ir < end) {
+                break;
             }
-            let nb = (zr - ray[is].x[1]) / znv[is];
-            let rb = ray[is].x[0] + nb * rnv[is];
-            let irb = index(rb);
+            let iru = (ir - 1) as usize;
+            let wt = (rr[iru] - ra) / (rb - ra);
+            let n = (na + wt * (nb - na)).abs();
+            let q = ray[is - 1].q[0] + wt * dq; // interpolated amplitude
+            let l = q.abs() / q0; // beam radius
 
-            // detect and skip duplicate points (happens at boundary reflection)
-            if (ray[is].x[0] - ray[is - 1].x[0]).abs() < 1.0e3 * spacing(ray[is].x[0]) || ira == irb {
+            if n < l {
+                // in beamwindow?
+                let delay = ray[is - 1].tau + wt * dtau; // interpolated delay
+                let cnst = amp[is] / q.abs().sqrt();
+                let w = (l - n) / l; // hat function: 1 on center, 0 on edge
+                let mut phase_int = ray[is - 1].phase + kmah_phase[is - 1];
+                if caustic(q, q_old) {
+                    phase_int += PI / 2.0; // phase shift at caustics
+                }
+                sink.apply(&Contribution {
+                    iz,
+                    ir: iru,
+                    is: is + 1,
+                    amp: cnst * w,
+                    phase_int,
+                    delay,
+                    cnst,
+                    w,
+                    rcvr_decl_angle,
+                    num_top_bnc: ray[is].num_top_bnc,
+                    num_bot_bnc: ray[is].num_bot_bnc,
+                });
+            }
+            ir += step;
+        }
+    };
+
+    let rz = &m.rz[..m.nrz_per_range];
+
+    if sink.is_eigen() {
+        // original nesting: receiver depths outside, ray steps inside
+        for (iz, &zr) in rz.iter().enumerate() {
+            let (mut na, mut ra, mut ira) = start_state(zr);
+            for is in 1..nsteps {
+                if znv[is].abs() < 1.0e-10 {
+                    continue; // If normal parallel to TL-line, skip to next step on ray
+                }
+                let nb = (zr - ray[is].x[1]) / znv[is];
+                let rb = ray[is].x[0] + nb * rnv[is];
+                let irb = index(rb);
+                // detect and skip duplicate points (happens at boundary reflection)
+                if !((ray[is].x[0] - ray[is - 1].x[0]).abs() < 1.0e3 * spacing(ray[is].x[0]) || ira == irb) {
+                    segment(sink, iz, is, na, ra, ira, nb, rb, irb);
+                }
                 ra = rb;
                 na = nb;
                 ira = irb;
-                continue;
             }
-
-            let q_old = ray[is - 1].q[0]; // used to track KMAH index
-            let rcvr_decl_angle = RAD_DEG * ray[is].t[1].atan2(ray[is].t[0]);
-            let dq = ray[is].q[0] - ray[is - 1].q[0];
-            let dtau = ray[is].tau - ray[is - 1].tau;
-
-            // *** Compute contributions to bracketed receivers ***
-            let (start, end, step) = if irb > ira { (ira + 1, irb, 1) } else { (ira, irb + 1, -1) };
-            let mut ir = start;
-            loop {
-                if (step > 0 && ir > end) || (step < 0 && ir < end) {
-                    break;
-                }
-                let iru = (ir - 1) as usize;
-                let wt = (rr[iru] - ra) / (rb - ra);
-                let n = (na + wt * (nb - na)).abs();
-                let q = ray[is - 1].q[0] + wt * dq; // interpolated amplitude
-                let l = q.abs() / q0; // beam radius
-
-                if n < l {
-                    // in beamwindow?
-                    let delay = ray[is - 1].tau + wt * dtau; // interpolated delay
-                    let cnst = amp[is] / q.abs().sqrt();
-                    let w = (l - n) / l; // hat function: 1 on center, 0 on edge
-                    let mut phase_int = ray[is - 1].phase + kmah_phase[is - 1];
-                    if caustic(q, q_old) {
-                        phase_int += PI / 2.0; // phase shift at caustics
-                    }
-                    sink.apply(&Contribution {
-                        iz,
-                        ir: iru,
-                        is: is + 1,
-                        amp: cnst * w,
-                        phase_int,
-                        delay,
-                        cnst,
-                        w,
-                        rcvr_decl_angle,
-                        num_top_bnc: ray[is].num_top_bnc,
-                        num_bot_bnc: ray[is].num_bot_bnc,
-                    });
-                }
-                ir += step;
-            }
-            ra = rb;
-            na = nb;
-            ira = irb;
         }
+        return;
+    }
+
+    let mut prev = 0usize; // the step that holds the "A" end of the current segment
+    for is in 1..nsteps {
+        if znv[is].abs() < 1.0e-10 {
+            continue; // If normal parallel to TL-line, skip to next step on ray
+        }
+        // duplicate points (happens at boundary reflection) contribute nothing
+        if (ray[is].x[0] - ray[is - 1].x[0]).abs() >= 1.0e3 * spacing(ray[is].x[0]) {
+            // A receiver can only be inside the beam ( |n| < |q| / q0 ) if the normal distance at
+            // one end of the segment is below the largest beam radius, or changes sign in between.
+            let lmax = ray[is - 1].q[0].abs().max(ray[is].q[0].abs()) / q0;
+            let special = prev == 0 && znv[0].abs() < 1.0e-6;
+            let (lo, hi) = if special || znv[prev] * znv[is] < 0.0 || !lmax.is_finite() {
+                (0, rz.len())
+            } else {
+                let (zp, zb) = (ray[prev].x[1], ray[is].x[1]);
+                let (ap, ab) = (lmax * znv[prev].abs(), lmax * znv[is].abs());
+                depth_window(rz, (zp - ap).min(zb - ab), (zp + ap).max(zb + ab))
+            };
+            for iz in lo..hi {
+                let zr = rz[iz];
+                let (na, ra, ira) = if prev == 0 {
+                    start_state(zr)
+                } else {
+                    let na = (zr - ray[prev].x[1]) / znv[prev];
+                    let ra = ray[prev].x[0] + na * rnv[prev];
+                    (na, ra, index(ra))
+                };
+                let nb = (zr - ray[is].x[1]) / znv[is];
+                let rb = ray[is].x[0] + nb * rnv[is];
+                let irb = index(rb);
+                if ira != irb {
+                    segment(sink, iz, is, na, ra, ira, nb, rb, irb);
+                }
+            }
+        }
+        prev = is;
     }
 }
 
@@ -642,7 +697,7 @@ pub fn influence_sgb<S: Sink>(m: &Model2D, ray: &[Ray2DPt], alpha: f64, sink: &m
                     let thet = (cpa / sx1).atan();
                     let delay = tau + rayt1 * deltaz;
                     let contri = ratio1 * cn * ray[is].amp
-                        * (C64::new(-a * thet * thet, 0.0) - CI * (omega * delay - ray[is].phase - phase)).exp()
+                        * cexp(C64::new(-a * thet * thet, 0.0) - CI * (omega * delay - ray[is].phase - phase))
                         / sx1.sqrt();
                     sink.add(iz, ir, contri);
                 }
@@ -695,33 +750,63 @@ pub fn influence_cerveny_raycen<S: Sink>(
     }
 
     let incoh = m.run_type[0] == b'I' || m.run_type[0] == b'S';
+    let rz = &m.rz[..m.nrz_per_range];
 
-    for iz in 0..m.nrz_per_range {
-        let zr = m.rz[iz];
+    // The original loops over receiver depths, images and ray steps (in that order). Here the
+    // ray steps are the outer loop and only the depths within reach of the beam are visited:
+    // beyond 2 * RadiusMax from the central ray the Hermite taper makes the contribution an
+    // exact zero. Every receiver still gets the same contributions in the same order.
+    for image in 1..=beam.n_image {
+        // depth of the (image of the) ray point at a step
+        let zimg = |is: usize| -> f64 {
+            match image {
+                1 => ray[is].x[1],                       // True beam
+                2 => 2.0 * m.top_depth - ray[is].x[1],   // Surface-reflected beam
+                _ => 2.0 * m.bot_depth - ray[is].x[1],   // Bottom-reflected beam
+            }
+        };
+        let rnt = |is: usize| -> f64 {
+            if image == 1 {
+                rnv[is]
+            } else {
+                -rnv[is]
+            }
+        };
 
-        for image in 1..=beam.n_image {
-            let mut ir1 = i64::MAX;
-            let (mut ra, mut na) = (0.0, 0.0);
+        let mut prev: Option<usize> = None;
+        for is in 1..nsteps {
+            // Compute ray-centered coordinates, (znV, rnV)
+            if znv[is].abs() < f64::EPSILON {
+                continue; // If normal parallel to TL-line, skip to next step on ray
+            }
+            let Some(ip) = prev else {
+                prev = Some(is); // the first usable step only sets the starting point
+                continue;
+            };
+            prev = Some(is);
+            // skip duplicate points (happens at boundary reflection)
+            if (ray[is].x[0] - ray[is - 1].x[0]).abs() < 1.0e3 * spacing(ray[is].x[0]) {
+                continue;
+            }
 
-            for is in 1..nsteps {
-                // Compute ray-centered coordinates, (znV, rnV)
-                if znv[is].abs() < f64::EPSILON {
-                    continue; // If normal parallel to TL-line, skip to next step on ray
-                }
-                let (rnt, nb) = match image {
-                    1 => (rnv[is], (zr - ray[is].x[1]) / znv[is]), // True beam
-                    2 => (-rnv[is], (zr - (2.0 * m.top_depth - ray[is].x[1])) / znv[is]), // Surface-reflected beam
-                    _ => (-rnv[is], (zr - (2.0 * m.bot_depth - ray[is].x[1])) / znv[is]), // Bottom-reflected beam
-                };
-                let rb = ray[is].x[0] + nb * rnt;
+            let reach = 2.0 * radius_max;
+            let (lo, hi) = if znv[ip] * znv[is] < 0.0 || !reach.is_finite() {
+                (0, rz.len())
+            } else {
+                let (zp, zb) = (zimg(ip), zimg(is));
+                let (ap, ab) = (reach * znv[ip].abs(), reach * znv[is].abs());
+                depth_window(rz, (zp - ap).min(zb - ab), (zp + ap).max(zb + ab))
+            };
 
+            for iz in lo..hi {
+                let zr = rz[iz];
+                let na = (zr - zimg(ip)) / znv[ip];
+                let ra = ray[ip].x[0] + na * rnt(ip);
+                let ir1 = rcvr_index(ra, rr[0], m.delta_r, nrr, 1);
+                let nb = (zr - zimg(is)) / znv[is];
+                let rb = ray[is].x[0] + nb * rnt(is);
                 let ir2 = rcvr_index(rb, rr[0], m.delta_r, nrr, 1); // index of receiver
-
-                // detect and skip duplicate points (happens at boundary reflection)
-                if ir1 >= ir2 || (ray[is].x[0] - ray[is - 1].x[0]).abs() < 1.0e3 * spacing(ray[is].x[0]) {
-                    ra = rb;
-                    na = nb;
-                    ir1 = ir2;
+                if ir1 >= ir2 {
                     continue;
                 }
 
@@ -730,7 +815,7 @@ pub fn influence_cerveny_raycen<S: Sink>(
                     let w = (rr[iru] - ra) / (rb - ra);
                     let p = pvb[is - 1] + w * (pvb[is] - pvb[is - 1]);
                     let q = qvb[is - 1] + w * (qvb[is] - qvb[is - 1]);
-                    let gamma = p / q;
+                    let gamma = cdiv(p, q);
                     let n = na + w * (nb - na);
                     let nsq = n * n;
 
@@ -740,10 +825,14 @@ pub fn influence_cerveny_raycen<S: Sink>(
 
                     if -0.5 * omega * gamma.im * nsq < i_beam_window2 as f64 {
                         // Within beam window?
+                        let taper = hermite(n, radius_max, 2.0 * radius_max);
+                        if taper == 0.0 {
+                            continue;
+                        }
                         let c = ray[is - 1].c;
                         let tau = ray[is - 1].tau + w * (ray[is].tau - ray[is - 1].tau);
-                        let mut contri = ratio1 * ray[is].amp * (c * eps_v[is].norm() / q).sqrt()
-                            * (-CI * (omega * (tau + 0.5 * gamma * nsq) - ray[is].phase)).exp();
+                        let mut contri = ratio1 * ray[is].amp * csqrt(rdiv(c * eps_v[is].norm(), q))
+                            * cexp(-CI * (omega * (tau + 0.5 * gamma * nsq) - ray[is].phase));
 
                         match beam.component {
                             b'V' => {
@@ -773,12 +862,9 @@ pub fn influence_cerveny_raycen<S: Sink>(
                         if incoh {
                             contri = C64::new(contri.norm_sqr(), 0.0);
                         }
-                        sink.add(iz, iru, hermite(n, radius_max, 2.0 * radius_max) * contri);
+                        sink.add(iz, iru, taper * contri);
                     }
                 }
-                ra = rb;
-                na = nb;
-                ir1 = ir2;
             }
         }
     }
@@ -825,7 +911,7 @@ pub fn influence_cerveny_cart<S: Sink>(
         let (tr, tz) = (rayt[0], rayt[1]);
 
         if qvb[is] != zero {
-            gamma_v[is] = 0.5 * (pvb[is] / qvb[is] * tr * tr + 2.0 * cn / csq * tz * tr - cs / csq * tz * tz);
+            gamma_v[is] = 0.5 * (cdiv(pvb[is], qvb[is]) * tr * tr + 2.0 * cn / csq * tz * tr - cs / csq * tz * tz);
         }
         if is > 0 {
             kmahv[is] = kmahv[is - 1];
@@ -835,6 +921,7 @@ pub fn influence_cerveny_cart<S: Sink>(
 
     let coherent = m.run_type[0] == b'C';
     let incoh = m.run_type[0] == b'I' || m.run_type[0] == b'S';
+    let rz = &m.rz[..m.nrz_per_range];
 
     for is in 2..nsteps {
         if ray[is].x[0] > rr[nrr - 1] {
@@ -868,7 +955,7 @@ pub fn influence_cerveny_cart<S: Sink>(
                 continue; // Unbounded beam
             }
 
-            let mut cnst = ratio1 * (c * eps_v[is - 1].norm() / q).sqrt();
+            let mut cnst = ratio1 * csqrt(rdiv(c * eps_v[is - 1].norm(), q));
 
             // Get correct branch of SQRT
             let mut kmah = kmahv[is - 1];
@@ -877,8 +964,27 @@ pub fn influence_cerveny_cart<S: Sink>(
                 cnst = -cnst;
             }
 
-            for iz in 0..m.nrz_per_range {
-                let zr = m.rz[iz];
+            // Beyond 2 * RadiusMax from the (image) ray the Hermite taper is an exact zero, so
+            // only the receiver depths within that reach of one of the images need visiting.
+            let reach = 2.0 * radius_max;
+            let mut wins = [(0usize, 0usize); 3];
+            let nimg = beam.n_image.min(3);
+            for (k, win) in wins.iter_mut().enumerate().take(nimg) {
+                let zc = match k {
+                    0 => x[1],
+                    1 => 2.0 * m.top_depth - x[1],
+                    _ => 2.0 * m.bot_depth - x[1],
+                };
+                *win = if reach.is_finite() { depth_window(rz, zc - reach, zc + reach) } else { (0, rz.len()) };
+            }
+            let lo_all = wins[..nimg].iter().map(|w| w.0).min().unwrap_or(0);
+            let hi_all = wins[..nimg].iter().map(|w| w.1).max().unwrap_or(0);
+
+            for iz in lo_all..hi_all {
+                if !wins[..nimg].iter().any(|w| iz >= w.0 && iz < w.1) {
+                    continue;
+                }
+                let zr = rz[iz];
                 let mut contri = zero;
                 for image in 1..=beam.n_image {
                     let (deltaz, polarity) = match image {
@@ -887,8 +993,11 @@ pub fn influence_cerveny_cart<S: Sink>(
                         _ => (-zr + 2.0 * m.bot_depth - x[1], 1.0),         // Bottom reflected beam (assumes rigid bottom)
                     };
                     if -omega * gamma.im * deltaz * deltaz < i_beam_window2 as f64 {
-                        contri += polarity * ray[is].amp * hermite(deltaz, radius_max, 2.0 * radius_max)
-                            * (-CI * (omega * (tau + rayt1 * deltaz + gamma * deltaz * deltaz) - ray[is].phase)).exp();
+                        let taper = hermite(deltaz, radius_max, 2.0 * radius_max);
+                        if taper != 0.0 {
+                            contri += polarity * ray[is].amp * taper
+                                * cexp(-CI * (omega * (tau + rayt1 * deltaz + gamma * deltaz * deltaz) - ray[is].phase));
+                        }
                     }
                 }
 

@@ -7,6 +7,63 @@ pub const RAD_DEG: f64 = 180.0 / PI;
 pub const DEG_RAD: f64 = PI / 180.0;
 pub const CI: C64 = C64 { re: 0.0, im: 1.0 };
 
+/// Complex division the way gfortran expands it (Smith's method with range reduction).
+/// num_complex divides with the textbook formula, which rounds differently in the last bit.
+#[inline(always)]
+pub fn cdiv(a: C64, b: C64) -> C64 {
+    if b.re.abs() < b.im.abs() {
+        let ratio = b.re / b.im;
+        let div = b.re * ratio + b.im;
+        C64::new((a.re * ratio + a.im) / div, (a.im * ratio - a.re) / div)
+    } else {
+        let ratio = b.im / b.re;
+        let div = b.im * ratio + b.re;
+        C64::new((a.im * ratio + a.re) / div, (a.im - a.re * ratio) / div)
+    }
+}
+
+/// `real / complex` as gfortran evaluates it.
+#[inline(always)]
+pub fn rdiv(a: f64, b: C64) -> C64 {
+    cdiv(C64::new(a, 0.0), b)
+}
+
+/// Complex square root following the C library's `csqrt` (which is what Fortran's `SQRT`
+/// calls), without the rescaling for arguments near overflow / underflow.
+#[inline]
+pub fn csqrt(z: C64) -> C64 {
+    let (a, b) = (z.re, z.im);
+    if b == 0.0 {
+        if a < 0.0 {
+            C64::new(0.0, (-a).sqrt().copysign(b))
+        } else {
+            C64::new(a.sqrt().abs(), 0.0_f64.copysign(b))
+        }
+    } else if a == 0.0 {
+        let r = (0.5 * b.abs()).sqrt();
+        C64::new(r, r.copysign(b))
+    } else {
+        let d = a.hypot(b);
+        let (r, s);
+        if a > 0.0 {
+            r = (0.5 * (d + a)).sqrt();
+            s = 0.5 * (b / r);
+        } else {
+            s = (0.5 * (d - a)).sqrt();
+            r = (0.5 * (b / s)).abs();
+        }
+        C64::new(r, s.copysign(b))
+    }
+}
+
+/// Complex exponential as the C library computes it: one `exp` and one `sincos`.
+#[inline(always)]
+pub fn cexp(z: C64) -> C64 {
+    let e = z.re.exp();
+    let (s, c) = z.im.sin_cos();
+    C64::new(e * c, e * s)
+}
+
 /// Fortran `SPACING( x )` for double precision: the distance to the next representable number.
 #[inline]
 pub fn spacing(x: f64) -> f64 {

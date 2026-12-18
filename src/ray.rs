@@ -5,9 +5,9 @@ use crate::atten::AttenParams;
 use crate::boundary::Boundary;
 use crate::env::{BeamBox, Environment, HalfSpace};
 use crate::error::{BhError, Result};
-use crate::math::{dot2, C64, CI, DEG_RAD, PI, RAD_DEG};
+use crate::math::{cdiv, csqrt, dot2, rdiv, C64, CI, DEG_RAD, PI, RAD_DEG};
 use crate::refcoef::{interpolate_refl_coef, ReflCoef};
-use crate::ssp::{Ssp, SspSeg};
+use crate::ssp::{Ssp, SspSeg, SspVal2};
 
 /// Maximum number of steps along a ray (`MaxN`).
 pub const MAX_N: usize = 2_000_000;
@@ -152,6 +152,9 @@ pub struct RayState {
     pub r_bot_seg: [f64; 2],
     pub top_hs: HsRt,
     pub bot_hs: HsRt,
+    /// The SSP at the end point of the last step, which is where the next step starts.
+    pub last_x: [f64; 2],
+    pub last_ssp: SspVal2,
 }
 
 impl RayState {
@@ -164,6 +167,8 @@ impl RayState {
             r_bot_seg: [0.0; 2],
             top_hs: m.top_hs,
             bot_hs: m.bot_hs,
+            last_x: [f64::NAN; 2],
+            last_ssp: SspVal2::default(),
         }
     }
 
@@ -290,7 +295,9 @@ pub fn step2d(
     let ssp = m.ssp;
 
     // *** Phase 1 (an Euler step)
-    let s0 = ssp.eval2(ray0.x, &mut st.seg);
+    // The SSP was just evaluated at this very point (end of the previous step, or the
+    // reflection), with the segment search in the same state, so the result is reused.
+    let s0 = if ray0.x == st.last_x { st.last_ssp } else { ssp.eval2(ray0.x, &mut st.seg) };
     let (c0, gradc0) = (s0.c, s0.gradc);
     let csq0 = c0 * c0;
     let cnn0_csq0 = s0.crr * ray0.t[1] * ray0.t[1] - 2.0 * s0.crz * ray0.t[0] * ray0.t[1] + s0.czz * ray0.t[0] * ray0.t[0];
@@ -303,7 +310,11 @@ pub fn step2d(
     let halfh = 0.5 * h; // first step of the modified polygon method is a half step
 
     let ray1_x = [ray0.x[0] + halfh * urayt0[0], ray0.x[1] + halfh * urayt0[1]];
-    let ray1_t = [ray0.t[0] - halfh * gradc0[0] / csq0, ray0.t[1] - halfh * gradc0[1] / csq0];
+    // ( a zero gradient component leaves the tangent component untouched: skip the division )
+    let ray1_t = [
+        if gradc0[0] != 0.0 { ray0.t[0] - halfh * gradc0[0] / csq0 } else { ray0.t[0] },
+        ray0.t[1] - halfh * gradc0[1] / csq0,
+    ];
     let ray1_p = [ray0.p[0] - halfh * cnn0_csq0 * ray0.q[0], ray0.p[1] - halfh * cnn0_csq0 * ray0.q[1]];
     let ray1_q = [ray0.q[0] + halfh * c0 * ray0.p[0], ray0.q[1] + halfh * c0 * ray0.p[1]];
 
@@ -325,10 +336,18 @@ pub fn step2d(
     let mut ray2 = Ray2DPt {
         x: [ray0.x[0] + hw0 * urayt0[0] + hw1 * urayt1[0], ray0.x[1] + hw0 * urayt0[1] + hw1 * urayt1[1]],
         t: [
-            ray0.t[0] - hw0 * gradc0[0] / csq0 - hw1 * gradc1[0] / csq1,
+            if gradc0[0] != 0.0 || gradc1[0] != 0.0 {
+                ray0.t[0] - hw0 * gradc0[0] / csq0 - hw1 * gradc1[0] / csq1
+            } else {
+                ray0.t[0]
+            },
             ray0.t[1] - hw0 * gradc0[1] / csq0 - hw1 * gradc1[1] / csq1,
         ],
-        tau: ray0.tau + hw0 / C64::new(c0, s0.cimag) + hw1 / C64::new(c1, s1.cimag),
+        tau: if s0.cimag == 0.0 && s1.cimag == 0.0 {
+            C64::new(ray0.tau.re + hw0 / c0 + hw1 / c1, ray0.tau.im + 0.0 + 0.0)
+        } else {
+            ray0.tau + rdiv(hw0, C64::new(c0, s0.cimag)) + rdiv(hw1, C64::new(c1, s1.cimag))
+        },
         p: [
             ray0.p[0] - hw0 * cnn0_csq0 * ray0.q[0] - hw1 * cnn1_csq1 * ray1_q[0],
             ray0.p[1] - hw0 * cnn0_csq0 * ray0.q[1] - hw1 * cnn1_csq1 * ray1_q[1],
@@ -344,6 +363,8 @@ pub fn step2d(
     // If we crossed an interface, apply jump condition
     let s2 = ssp.eval2(ray2.x, &mut st.seg);
     ray2.c = s2.c;
+    st.last_x = ray2.x;
+    st.last_ssp = s2;
 
     if st.seg.z != isegz0 || st.seg.r != isegr0 {
         match ssp.kind {
@@ -384,7 +405,7 @@ pub fn reflect2d(
     let tg = dot2(ray.t, t_bdry); // component of ray tangent along the boundary
     let th = dot2(ray.t, n_bdry); // component of ray tangent normal to boundary
 
-    let s = m.ssp.eval2(ray.x, seg); // just to get c
+    let s = m.ssp.eval2(ray.x, seg); // just to get c (and the gradient for the curvature change)
     let (c, gradc, rho) = (s.c, s.gradc, s.rho);
 
     let mut out = Ray2DPt {
@@ -462,10 +483,11 @@ pub fn reflect2d(
             let (f, g);
             if hs.cs.re > 0.0 {
                 // elastic medium
-                let kzs2 = kx * kx - (omega / hs.cs) * (omega / hs.cs);
-                let kzp2 = kx * kx - (omega / hs.cp) * (omega / hs.cp);
-                let kzs = kzs2.sqrt();
-                let kzp = kzp2.sqrt();
+                let (wcs, wcp) = (rdiv(omega, hs.cs), rdiv(omega, hs.cp));
+                let kzs2 = kx * kx - wcs * wcs;
+                let kzp2 = kx * kx - wcp * wcp;
+                let kzs = csqrt(kzs2);
+                let kzp = csqrt(kzp2);
                 let mu = hs.rho * hs.cs * hs.cs;
 
                 let y2 = ((kzs2 + kx * kx) * (kzs2 + kx * kx) - 4.0 * kzs * kzp * kx * kx) * mu;
@@ -474,7 +496,8 @@ pub fn reflect2d(
                 f = omega * omega * y4;
                 g = y2;
             } else {
-                let mut kzp = (kx * kx - (omega / hs.cp) * (omega / hs.cp)).sqrt();
+                let wcp = rdiv(omega, hs.cp);
+                let mut kzp = csqrt(kx * kx - wcp * wcp);
                 // different compilers return different branches of the SQRT for negative reals
                 if kzp.re == 0.0 && kzp.im < 0.0 {
                     kzp = -kzp;
@@ -483,7 +506,7 @@ pub fn reflect2d(
                 g = C64::new(hs.rho, 0.0);
             }
 
-            let refl = -(rho * f - CI * kz * g) / (rho * f + CI * kz * g); // complex reflection coef.
+            let refl = cdiv(-(rho * f - CI * kz * g), rho * f + CI * kz * g); // complex reflection coef.
 
             if refl.norm() < 1.0e-5_f32 as f64 {
                 // kill a ray that has lost its energy in reflection
@@ -495,7 +518,7 @@ pub fn reflect2d(
 
                 if m.beam_kind[3] == b'S' {
                     // beam displacement & width change (Seongil's version)
-                    let ch = ray.c / hs.cp.conj();
+                    let ch = rdiv(ray.c, hs.cp.conj());
                     let co = ray.t[0] * ray.c;
                     let si = ray.t[1] * ray.c;
                     let ck = omega / ray.c;
@@ -503,15 +526,15 @@ pub fn reflect2d(
                     let a = 2.0 * hs.rho * (1.0 - ch * ch);
                     let b = co * co - ch * ch;
                     let d = hs.rho * hs.rho * si * si + b;
-                    let sb = b.sqrt();
+                    let sb = csqrt(b);
                     let cco = co * co;
                     let ssi = si * si;
 
-                    let delta = if si != 0.0 { a * co / si / (ck * sb * d) } else { C64::new(0.0, 0.0) };
+                    let delta = if si != 0.0 { cdiv(a * co / si, ck * sb * d) } else { C64::new(0.0, 0.0) };
 
                     let pdelta = delta.re / (ray.c / co);
-                    let ddelta = -a / (ck * sb * d) - a * cco / ssi / (ck * sb * d) + a * cco / (ck * b * sb * d)
-                        - a * co / si / (ck * sb * d * d) * (2.0 * hs.rho * hs.rho * si * co - 2.0 * co * si);
+                    let ddelta = cdiv(-a, ck * sb * d) - cdiv(a * cco / ssi, ck * sb * d) + cdiv(a * cco, ck * b * sb * d)
+                        - cdiv(a * co / si, ck * sb * d * d) * (2.0 * hs.rho * hs.rho * si * co - 2.0 * co * si);
                     let rddelta = -ddelta.re;
                     let sddelta = rddelta / rddelta.abs();
 

@@ -21,7 +21,7 @@ gpu = ["dep:wgpu", "dep:bytemuck", "dep:pollster"]
 [dependencies]
 num-complex = "0.4"
 rayon = { version = "1.10", optional = true }
-wgpu = { version = "24", optional = true }
+wgpu = { version = "30", optional = true }
 bytemuck = { version = "1", features = ["derive"], optional = true }
 pollster = { version = "0.4", optional = true }
 

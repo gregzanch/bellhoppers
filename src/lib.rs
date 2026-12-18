@@ -57,11 +57,14 @@ pub enum Backend {
 }
 
 /// Options for [`run`].
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct RunOptions {
     /// Number of worker threads (`None`: all cores).
     pub threads: Option<usize>,
     pub backend: Backend,
+    /// GPU context to use (`None`: a process-wide context created on first use).
+    #[cfg(feature = "gpu")]
+    pub gpu: Option<std::sync::Arc<gpu::GpuContext>>,
 }
 
 /// Runs the model described by `env`: BELLHOP for a 2D environment, BELLHOP3D for a 3D one.

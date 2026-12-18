@@ -751,7 +751,7 @@ fn read_ssp_quad(path: &Path, ssp: &mut Ssp) -> Result<()> {
 fn read_ssp_hex(path: &Path, ssp: &mut Ssp) -> Result<()> {
     let mut rd = LdReader::from_file(path)
         .map_err(|_| BhError::fatal("BELLHOP - ReadTopOpt", format!("Unable to open the SSP file {}", path.display())))?;
-    let mut read_axis = |rd: &mut LdReader| -> Result<Vec<f64>> {
+    let read_axis = |rd: &mut LdReader| -> Result<Vec<f64>> {
         let mut n = 0usize;
         rd.record().usize(&mut n)?;
         let mut v = vec![0.0; n];

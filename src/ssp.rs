@@ -8,7 +8,7 @@
 //! explicit [`SspSeg`] that every ray carries, which is what makes the tracer thread-safe.
 
 use crate::error::{BhError, Result};
-use crate::math::C64;
+use crate::math::{csqrt, rdiv, C64};
 use crate::spline::{cspline, pchip, spline_all};
 
 /// Indices (0-based) of the SSP segment the ray is currently in.
@@ -129,7 +129,7 @@ impl Ssp {
         }
         match kind {
             b'N' => {
-                ssp.n2 = ssp.c.iter().map(|c| 1.0 / (c * c)).collect();
+                ssp.n2 = ssp.c.iter().map(|c| rdiv(1.0, c * c)).collect();
                 ssp.n2z = vec![zero; npts];
                 for i in 1..npts {
                     ssp.n2z[i - 1] = (ssp.n2[i] - ssp.n2[i - 1]) / (ssp.z[i] - ssp.z[i - 1]);
@@ -272,7 +272,7 @@ impl Ssp {
                 self.get_segz(x[1], &mut seg.z);
                 let i = seg.z;
                 let w = (x[1] - self.z[i]) / (self.z[i + 1] - self.z[i]);
-                let cc = 1.0 / ((1.0 - w) * self.n2[i] + w * self.n2[i + 1]).sqrt();
+                let cc = rdiv(1.0, csqrt((1.0 - w) * self.n2[i] + w * self.n2[i + 1]));
                 let c = cc.re;
                 let gz = -0.5 * c * c * c * self.n2z[i].re;
                 SspVal2 {
