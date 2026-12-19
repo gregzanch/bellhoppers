@@ -2,7 +2,6 @@
 name = "bellhoppers"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
 description = "A pure-Rust rewrite of the BELLHOP / BELLHOP3D underwater acoustic beam tracing models, multithreaded with optional GPU acceleration"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/gregzanch/bellhoppers"

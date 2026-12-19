@@ -149,11 +149,20 @@ fn gpu_matches_reference() {
         eprintln!("no GPU adapter; skipping");
         return;
     }
-    let opts = RunOptions { backend: bellhoppers::Backend::Gpu, ..Default::default() };
+    let gpu = RunOptions { backend: bellhoppers::Backend::Gpu, ..Default::default() };
+    // MunkB_Coh uses ray-centered beams, which the GPU path does not cover: Auto falls back to the CPU
+    let auto = RunOptions { backend: bellhoppers::Backend::Auto, ..Default::default() };
     let mut bad = Vec::new();
-    for (kind, case) in [("2d", "Munk/MunkB_Coh"), ("2d", "Munk/MunkB_gb"), ("2d", "Munk/MunkB_Inc"), ("2d", "Dickins/DickinsB"), ("2d", "calib/calibB")] {
+    for (kind, case, opts) in [
+        ("2d", "Munk/MunkB_gb", &gpu),
+        ("2d", "Munk/MunkB_Inc", &gpu),
+        ("2d", "Dickins/DickinsB", &gpu),
+        ("2d", "calib/calibB", &gpu),
+        ("2d", "halfspace/lower_halfB", &gpu),
+        ("2d", "Munk/MunkB_Coh", &auto),
+    ] {
         // single precision on the GPU: allow a little more than on the CPU
-        for b in check(kind, case, &opts) {
+        for b in check(kind, case, opts) {
             let frac: f64 = b.split("by ").nth(1).and_then(|s| s.split(' ').next()).and_then(|s| s.parse().ok()).unwrap_or(1.0);
             if frac > 1.0e-3 {
                 bad.push(b);
