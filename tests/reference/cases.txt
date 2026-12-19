@@ -1,0 +1,21 @@
+# <2d|3d> <case, relative to at/tests (2d) or at/tests/Bellhop3DTests (3d)>
+2d Munk/MunkB_ray
+2d Munk/MunkB_eigenray
+2d Munk/MunkB_Coh
+2d Munk/MunkB_gb
+2d Munk/MunkB_Inc
+2d Munk/MunkB_Coh_SGB
+2d Munk/MunkB_Arr
+2d Dickins/DickinsB
+2d calib/calibB
+2d calib/calibB_Cerveny
+2d halfspace/lower_halfB
+2d ParaBot/ParaBotTLGB
+2d block/blockB_ray
+3d free/freeBhat
+3d LloydMirror/LloydWall_1B3
+3d Munk/slice2dHatCartInc
+3d KermitRoosevelt/slice3d
+3d DoubleSeamount/DoubleSeamount3D_ray
+3d MunkRot/Munk3Dz
+3d Provinces/provinces_side3D
